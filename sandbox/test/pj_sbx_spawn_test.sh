@@ -362,5 +362,16 @@ assert_no_worktree_created "pj-sbx-spawn --help (last, after task name and --bas
 
 rm -rf "$fixture_repo" "$sandbox_worktree_root"
 
+# No real VM boots here, so this checks the source: `limactl start` must pass
+# a boot timeout well past Lima's 10-minute default. A first boot downloads the
+# Claude Code and Copilot CLIs over npm, which took 8 minutes alone on a slow
+# network, and when Lima gives up, spawn exits before writing the SSH entry.
+if grep -qE '^limactl start .*--timeout 20m' "$SPAWN"; then
+	echo "PASS: pj-sbx-spawn gives limactl start a 20-minute boot timeout"
+else
+	echo "FAIL: pj-sbx-spawn gives limactl start a 20-minute boot timeout"
+	failures=$((failures + 1))
+fi
+
 echo "$failures failure(s)"
 [ "$failures" -eq 0 ]

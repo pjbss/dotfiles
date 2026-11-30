@@ -368,7 +368,11 @@ sandbox_gitdir_manifest_write "$repo_gitdir" "$gitdir_manifest"
 echo "pj-sbx-spawn: recorded git directory integrity manifest ($(grep -c . "$gitdir_manifest") files) -- check it any time with 'pj-sbx-verify $task_name'"
 
 echo "pj-sbx-spawn: starting Lima VM '$instance_name' (SSH port $ssh_port)..."
-limactl start --name "$instance_name" --tty=false "$vm_config"
+# --timeout: Lima's 10-minute default is too tight for a first boot on a slow
+# network (the npm CLI installs alone have taken 8 minutes). When it expires,
+# limactl exits non-zero and set -e stops this script before the SSH entry is
+# written, even though provisioning then finishes in the guest.
+limactl start --name "$instance_name" --tty=false --timeout 20m "$vm_config"
 
 if [ -n "$port_mappings" ]; then
 	echo "$port_mappings" | while IFS=':' read -r guest_port host_port; do
