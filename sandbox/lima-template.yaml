@@ -66,6 +66,17 @@ base:
 
 memory: "6GiB"
 
+# No Lima-managed containerd/nerdctl: containers come from Docker, installed
+# in the system provision step below, and nothing uses nerdctl. Lima's default
+# (rootless containerd for the user) also breaks first boot here: its
+# 40-install-containerd.sh runs `chown -R` over the guest's ~/.config, which
+# fails with EROFS on the read-only ~/.config/gh mount below. Lima then reports
+# boot as failed, `limactl start` exits non-zero, and pj-sbx-spawn stops before
+# writing the SSH host entry. Off, it also skips the ~260 MB nerdctl download.
+containerd:
+  system: false
+  user: false
+
 ssh:
   localPort: __SANDBOX_SSH_PORT__
 
