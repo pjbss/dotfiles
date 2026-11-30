@@ -127,15 +127,46 @@ provision:
   script: |
     #!/bin/sh
     set -eux
-    if ! command -v docker >/dev/null 2>&1; then
-      curl -fsSL https://get.docker.com | sh
-    fi
-    usermod -aG docker {{.User}}
+    # Every apt package goes through one `apt-get update` and one
+    # `apt-get install`: each update re-downloads every repo's index (tens of
+    # seconds apiece), and one per package used to add minutes to first boot.
+    # So the third-party repos (Docker, GitHub CLI) are added first, missing
+    # packages are queued in $need, and a re-boot with nothing missing skips
+    # apt entirely. Docker's repo is added by hand, the way Docker's own
+    # manual-install docs do it, rather than via get.docker.com, which runs
+    # two updates of its own. zsh is queued here too so pj-sbx-spawn's
+    # post-boot bootstrap finds it and skips its own update.
+    need=""
+    codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+    arch="$(dpkg --print-architecture)"
 
-    if ! command -v node >/dev/null 2>&1; then
-      apt-get update
-      apt-get install -y nodejs npm
+    if ! command -v docker >/dev/null 2>&1; then
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $codename stable" > /etc/apt/sources.list.d/docker.list
+      need="$need docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
     fi
+
+    if ! command -v gh >/dev/null 2>&1; then
+      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg
+      chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
+      echo "deb [arch=$arch signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+      need="$need gh"
+    fi
+
+    command -v node >/dev/null 2>&1 || need="$need nodejs npm"
+    command -v git-lfs >/dev/null 2>&1 || need="$need git-lfs"
+    command -v zsh >/dev/null 2>&1 || need="$need zsh"
+
+    if [ -n "$need" ]; then
+      apt-get update
+      # $need is a space-separated package list: word splitting intended.
+      DEBIAN_FRONTEND=noninteractive apt-get install -y $need
+    fi
+
+    usermod -aG docker {{.User}}
+    git lfs install --system
 
     if ! command -v claude >/dev/null 2>&1; then
       npm install -g @anthropic-ai/claude-code
@@ -144,20 +175,6 @@ provision:
     if ! command -v copilot >/dev/null 2>&1; then
       npm install -g @github/copilot
     fi
-
-    if ! command -v gh >/dev/null 2>&1; then
-      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg
-      chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
-      echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
-      apt-get update
-      apt-get install -y gh
-    fi
-
-    if ! command -v git-lfs >/dev/null 2>&1; then
-      apt-get update
-      apt-get install -y git-lfs
-    fi
-    git lfs install --system
 
     npm_prefix="$(npm config get prefix)"
     chown -R {{.User}}:"$(id -gn {{.User}})" "$npm_prefix/lib/node_modules" "$npm_prefix/bin" 2>/dev/null || true
