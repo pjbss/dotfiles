@@ -83,12 +83,15 @@
 #   2. ./.pj/test, an executable script the project commits at its root
 #   3. `make test`, when the project root has a `test` target
 #   4. `make -C <dir> test`, when exactly one is found in the tree below
-#   5. none of those: refused
+#   5. pj-affected-tests, when several are: each issue is gated on the suites
+#      covering what it changed, wherever in the tree that is
+#   6. none of those: refused
 #
-# .pj/test is what a monorepo commits so it stops needing the flag on every
-# run. One that exists but isn't executable is refused, not skipped, and so are
-# several candidates for arm 4 -- falling through or guessing would mean an
-# unattended run gated on tests that never touch the code it wrote.
+# Arm 5 is what lets a monorepo run need no flag at all, when one run's issues
+# touch several packages and no single suite could gate them all. .pj/test is
+# for a project whose gate is something else. One that exists but isn't
+# executable is refused, not skipped -- falling through would mean an
+# unattended run gated on tests the project didn't choose.
 #
 # A run that would end clean first runs the gate once more, from the same root,
 # with PJ_TEST_SCOPE=all in its environment: the full sweep. A gate that
@@ -409,7 +412,8 @@ command -v claude >/dev/null 2>&1 || fail "claude is not on PATH"
 
 # Resolved by agents/lib/gate.sh, shared with pj-stack-verify and
 # pj-affected-tests: --test-cmd if given, else an executable .pj/test, else
-# `make test`, else the one `make -C <dir> test` below the project root.
+# `make test`, else the one `make -C <dir> test` below the project root, else
+# pj-affected-tests when there are several.
 pj_gate_resolve "$test_cmd" || fail "$pj_gate_error"
 test_cmd="$pj_gate_cmd"
 

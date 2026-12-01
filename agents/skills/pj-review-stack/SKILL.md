@@ -85,7 +85,7 @@ The issue loop parses that line, as it does every review's. Then:
 ```markdown
 ## Reviewed
 
-<trunk>...<top> (<n> layers), `make test` per layer: <passed | not run>
+<trunk>...<top> (<n> layers), `<gate command>` per layer: <passed | not run>
 
 ## Findings
 

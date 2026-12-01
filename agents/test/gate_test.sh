@@ -2,8 +2,9 @@
 # gate_test.sh
 #
 # Unit tests for agents/lib/gate.sh -- deciding what command gates a project
-# (an explicit command, an executable .pj/test, `make test`, or the one
-# `make -C <dir> test` below the root) and the Makefile discovery behind it.
+# (an explicit command, an executable .pj/test, `make test`, the one
+# `make -C <dir> test` below the root, or pj-affected-tests when there are
+# several) and the Makefile discovery behind it.
 # pj-run-issues, pj-affected-tests and pj-stack-verify all source it, so the
 # three can't disagree about what the gate is. Every case runs in a throwaway
 # directory; nothing here reads a real project.
@@ -139,9 +140,19 @@ proj="$fixture_root/several"
 suite "$proj/api"
 suite "$proj/web"
 resolve_in "$proj"
-assert_exit_code 1 "$rc" "several suites below the root are refused as ambiguous"
-assert_contains "$err" "commit an executable .pj/test" "the refusal says how to choose"
-assert_contains "$err" "  api" "and lists the candidates"
-assert_contains "$err" "  web" "all of them"
+assert_exit_code 0 "$rc" "several suites below the root resolve rather than being refused"
+assert_eq "$DOTFILES_HOME/bin/pj-affected-tests" "$cmd" \
+	"several suites gate on pj-affected-tests, by absolute path, so the suites a change touches are the ones that run"
+
+if out="$(cd "$proj" && DOTFILES_HOME= && pj_gate_resolve && printf '%s' "$pj_gate_cmd")"; then rc=0; else rc=$?; fi
+assert_eq "pj-affected-tests" "$out" "without DOTFILES_HOME it is named bare, for PATH to find"
+
+proj="$fixture_root/several spaced"
+suite "$proj/api"
+suite "$proj/web"
+if out="$(cd "$proj" && DOTFILES_HOME="$fixture_root/my dots" && mkdir -p "$DOTFILES_HOME/bin" &&
+	printf '#!/bin/sh\n' > "$DOTFILES_HOME/bin/pj-affected-tests" && chmod +x "$DOTFILES_HOME/bin/pj-affected-tests" &&
+	pj_gate_resolve && printf '%s' "$pj_gate_cmd")"; then rc=0; else rc=$?; fi
+assert_eq "'$fixture_root/my dots/bin/pj-affected-tests'" "$out" "a dotfiles path with a space is quoted for sh -c"
 
 assert_report

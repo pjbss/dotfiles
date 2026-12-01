@@ -1,10 +1,12 @@
 #!/bin/sh
 # pj-affected-tests
 #
-# Runs every package suite that covers what changed in the working tree. A
-# monorepo adopts it as its gate by committing `exec pj-affected-tests` as its
-# .pj/test, so neither pj-run-issues nor the Stop hook ever has to learn what a
-# package is.
+# Runs every package suite that covers what changed in the working tree. It is
+# the gate pj-run-issues and pj-stack-verify settle on by themselves when a
+# project has several `make test` suites and nothing more specific (see
+# agents/lib/gate.sh), and a monorepo can also name it outright by committing
+# `exec pj-affected-tests` as its .pj/test -- so neither the loop nor the Stop
+# hook ever has to learn what a package is.
 #
 # Usage: pj-affected-tests [--since REF] [--help|-h]
 #

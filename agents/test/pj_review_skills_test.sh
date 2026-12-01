@@ -70,7 +70,7 @@ for severity in blocking note pre-existing; do
 done
 assert_contains "$review_flat" 'The verdict is `changes-requested` exactly when at least one finding is `[blocking]`' \
 	"pj-review states the changes-requested-iff-blocking rule"
-assert_contains "$review_flat" 'a failing or unrun `make test`' "an unrun suite still blocks, as before triage"
+assert_contains "$review_flat" 'a failing or unrun test gate' "an unrun suite still blocks, as before triage"
 assert_contains "$review_flat" "A problem this change caused is never \`[pre-existing]\`" "a problem the change caused is never pre-existing"
 assert_contains "$quality_flat" 'severities defined in `pj-review`' "pj-review-quality refers to pj-review's severities"
 assert_not_contains "$quality_flat" "real but minor" "pj-review-quality doesn't restate the note definition"

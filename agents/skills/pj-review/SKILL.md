@@ -71,8 +71,11 @@ wrong precisely enough that the next pass can fix it.
    wrong reason: a `set -e` exit before the assertions, a subshell
    swallowing a failure, a fixture that silently wasn't created.
 
-6. Run the test suite yourself (`make test`). Do not take a green claim on
-   trust; a review that didn't run the tests should say so explicitly.
+6. Run the test suite yourself: the gate the session-start hook names
+   (`Tests: run '...'`; in an unattended run that is `$PJ_TEST_CMD`, which in
+   a monorepo runs the suites covering every package the change touched),
+   or `make test` when it names none. Do not take a green claim on trust; a
+   review that didn't run the tests should say so explicitly.
 
 7. Triage every finding with one of the severities below.
 
@@ -81,7 +84,7 @@ wrong precisely enough that the next pass can fix it.
 Every finding gets exactly one severity, in its bold label. `pj-review-quality`
 uses these same definitions.
 
-- **`[blocking]`**: a correctness bug (a failing or unrun `make test` and a
+- **`[blocking]`**: a correctness bug (a failing or unrun test gate and a
   quietly reversed PRD decision included), an unsupported or unprovable acceptance
   criterion (including one the resolution notes claim was moved to a manual
   case that isn't there), duplication of existing code, unrequested scope or
@@ -117,7 +120,7 @@ first, exact, and lowercase-hyphenated. Then:
 ```markdown
 ## Reviewed
 
-`issues/NNN-slug.md` at <commit sha, or "staged">, `make test`: <passed | failed | not run>
+`issues/NNN-slug.md` at <commit sha, or "staged">, `<gate command>`: <passed | failed | not run>
 
 ## Findings
 

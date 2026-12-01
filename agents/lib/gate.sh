@@ -73,7 +73,8 @@ pj_gate_find_suites() {
 # Decides the gate for the project in the current directory, in this order:
 # EXPLICIT if given (run as given, since only running it can check it); an
 # executable ./.pj/test; `make test` at the root; the one `make -C <dir> test`
-# within four levels below it. Sets $pj_gate_cmd and returns 0, or sets
+# within four levels below it; pj-affected-tests when there are several. Sets
+# $pj_gate_cmd and returns 0, or sets
 # $pj_gate_error to a message saying what to do and returns 1. Sets globals
 # rather than printing, so a caller can report the refusal its own way.
 pj_gate_resolve() {
@@ -112,10 +113,20 @@ pj_gate_resolve() {
 		return 1
 	fi
 
+	# Several suites: an unattended run's changes can land in any of them, so
+	# no one suite is the right gate. pj-affected-tests runs each suite that
+	# covers something changed, and every suite under PJ_TEST_SCOPE=all (the
+	# loop's end-of-run sweep, pj-stack-verify's per-layer run). Named by
+	# absolute path when the caller knows where the dotfiles live, because
+	# the command is re-run by hooks and agents whose PATH isn't promised to
+	# include this repo's bin/.
 	if [ "$(printf '%s\n' "$pj_gate_found" | wc -l | tr -d ' ')" -gt 1 ]; then
-		pj_gate_error="several 'make test' targets under $PWD -- commit an executable .pj/test at the project root that runs the one that gates this work, or pass --test-cmd to name it for this one run:
-$(printf '%s\n' "$pj_gate_found" | sed 's|^|  |')"
-		return 1
+		pj_gate_affected="pj-affected-tests"
+		if [ -n "${DOTFILES_HOME:-}" ] && [ -x "$DOTFILES_HOME/bin/pj-affected-tests" ]; then
+			pj_gate_affected="$DOTFILES_HOME/bin/pj-affected-tests"
+		fi
+		pj_gate_cmd="$(pj_gate_shell_word "$pj_gate_affected")"
+		return 0
 	fi
 
 	# Quoted, because this string is run by `sh -c` -- by the loop and by the

@@ -301,9 +301,15 @@ that applies:
 2. `./.pj/test`, an executable script the project commits at its root
 3. `make test`, when the project root has that target
 4. `make -C <dir> test`, when there's exactly one below it
-5. none of those: the run is refused
+5. `pj-affected-tests`, when there are several below it
+6. none of those: the run is refused
 
-A monorepo commits a `.pj/test` once instead of retyping the flag every run:
+So a monorepo whose packages each have a `make test` needs no flag: each issue
+is gated on the suites covering the files it changed -- one package or several
+-- and the end-of-run sweep runs them all. The reviewers run that same gate.
+
+A project whose gate is something else commits a `.pj/test` once instead of
+retyping the flag every run:
 
     $ mkdir -p .pj && printf '#!/bin/sh\nexec make -C sparkwatch/backend test\n' > .pj/test
     $ chmod +x .pj/test
@@ -312,10 +318,8 @@ or names the command for a single run:
 
     $ pj-run-issues --test-cmd 'make -C sparkwatch/backend test'
 
-A `.pj/test` that isn't executable is refused rather than skipped, and so is
-finding several `make test` targets -- falling through or guessing would gate
-an unattended run on a suite that never sees the code it wrote, which is the
-same as not gating it at all.
+A `.pj/test` that isn't executable is refused rather than skipped -- falling
+through would gate an unattended run on a suite the project didn't choose.
 
 Before a clean run ends, the loop runs the gate once more with
 `PJ_TEST_SCOPE=all` in its environment -- the full sweep, labeled as such on

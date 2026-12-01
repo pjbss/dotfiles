@@ -823,17 +823,33 @@ printf 'test:\n\t@true\n' > "$project/frontend/Makefile"
 git -C "$project" add -A
 git -C "$project" commit -q -m "add a second suite"
 run_loop "$project"
-assert_exit_code 1 "$rc" "two candidate suites are refused rather than guessed between"
-assert_contains "$out" "--test-cmd" "the ambiguity refusal names the flag that resolves it"
-assert_contains "$out" "backend" "the ambiguity refusal lists the candidates it found"
-assert_contains "$out" "frontend" "the ambiguity refusal lists all of them"
-assert_contains "$out" "commit an executable .pj/test" \
-	"the ambiguity refusal names .pj/test as the fix that survives being retyped"
-assert_ok "and names it before the flag" \
-	sh -c 'case "$1" in *.pj/test*--test-cmd*) exit 0 ;; *) exit 1 ;; esac' _ "$out"
+assert_exit_code 0 "$rc" "two candidate suites no longer need --test-cmd to start"
+assert_contains "$out" "gating on '$DOTFILES_HOME/bin/pj-affected-tests'" \
+	"several suites gate on pj-affected-tests, which runs the ones each change touches"
+assert_contains "$(cat "$project/stub-call-001-slice.txt")" "PJ_TEST_CMD=$DOTFILES_HOME/bin/pj-affected-tests" \
+	"the agents -- implementer, reviewers and Stop hook alike -- are handed the same gate"
 
+# The stub's work lands at the project root, which no suite covers, so the
+# per-issue gate runs nothing and passes; only the end-of-run sweep runs every
+# suite -- and the broken one stops the run there, not on the issue.
+project="$(make_repo affected-sweep 1 "" backend)"
+mkdir -p "$project/frontend"
+printf 'test:\n\t@false\n' > "$project/frontend/Makefile"
+git -C "$project" add -A
+git -C "$project" commit -q -m "add a broken second suite"
+run_loop "$project"
+assert_exit_code 1 "$rc" "a suite the change didn't touch is still caught, by the sweep"
+assert_contains "$out" "full sweep is failing" "it is the sweep, not the per-issue gate, that fails"
+assert_eq "3" "$(git -C "$project" log --oneline | wc -l | tr -d ' ')" \
+	"the issue's own gate selected only what it touched, so its commit was made"
+
+project="$(make_repo explicit-gate 1 "" backend)"
+mkdir -p "$project/frontend"
+printf 'test:\n\t@true\n' > "$project/frontend/Makefile"
+git -C "$project" add -A
+git -C "$project" commit -q -m "add a second suite"
 run_loop "$project" --test-cmd 'make -C backend test'
-assert_exit_code 0 "$rc" "--test-cmd resolves the ambiguity"
+assert_exit_code 0 "$rc" "--test-cmd still overrides the discovered gate"
 assert_contains "$(cat "$project/stub-call-001-slice.txt")" "PJ_TEST_CMD=make -C backend test" \
 	"--test-cmd gates on exactly that command"
 assert_contains "$out" "make -C backend test ... " "the gate runs the command it was given"
