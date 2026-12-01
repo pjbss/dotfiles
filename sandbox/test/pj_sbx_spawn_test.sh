@@ -1,7 +1,11 @@
 #!/bin/bash
 # pj_sbx_spawn_test.sh
 #
-# Plain-shell tests for bin/pj-sbx-spawn's `--base <name>` validation
+# Plain-shell tests for bin/pj-sbx-spawn. The last block stubs `limactl` so
+# spawn gets as far as creating its branch + worktree, to cover where a new
+# task branch starts (`--from`, the default branch, the HEAD fallback) and
+# where the template name comes from (`--template`, `.pj/sandbox-template`).
+# Everything above it predates that and covers the `--base <name>` validation
 # (issue 003), `--base list` (issue 004), `--ports <list>` validation
 # (issue 005), `--help`/`-h` (issue 007, amended by issue 014 for
 # `--post-create`'s doc line): missing/unrecognized `--base`
@@ -34,7 +38,7 @@ SANDBOX_DIR="$(cd -P "$TEST_DIR/.." && pwd)"
 DOTFILES_HOME="$(cd -P "$SANDBOX_DIR/.." && pwd)"
 SPAWN="$DOTFILES_HOME/bin/pj-sbx-spawn"
 
-failures=0
+. "$DOTFILES_HOME/test/assert.sh"
 
 fixture_repo="$(mktemp -d)"
 fixture_repo="$(cd -P "$fixture_repo" && pwd)"
@@ -101,10 +105,8 @@ else
 	failures=$((failures + 1))
 fi
 
-case "$spawn_output" in
-*--base*) echo "PASS: pj-sbx-spawn's missing-'--base' error mentions --base" ;;
-*) echo "FAIL: pj-sbx-spawn's missing-'--base' error mentions --base (got: $spawn_output)"; failures=$((failures + 1)) ;;
-esac
+assert_contains "$spawn_output" "--template <name> is required" "pj-sbx-spawn's missing-template error names --template"
+assert_contains "$spawn_output" ".pj/sandbox-template" "pj-sbx-spawn's missing-template error mentions the per-repo .pj/sandbox-template file"
 
 assert_no_worktree_created "pj-sbx-spawn creates no worktree when --base is omitted"
 
@@ -361,6 +363,167 @@ fi
 assert_no_worktree_created "pj-sbx-spawn --help (last, after task name and --base) creates no worktree"
 
 rm -rf "$fixture_repo" "$sandbox_worktree_root"
+
+# --- getting as far as the worktree: start point and template defaults ---
+#
+# These need spawn to actually create its branch + worktree, so `limactl` is
+# shadowed on PATH by a stub that answers every query with nothing and fails
+# `start` with a distinctive exit code -- spawn stops right there, after the
+# worktree exists and before anything would need a real VM (or ssh). Every
+# repo lives under one fixture root because spawn puts each worktree beside
+# its repo, as `<repo>-worktree-<task>`.
+
+LIMA_START_RC=42
+fixture_root="$(mktemp -d)"
+fixture_root="$(cd -P "$fixture_root" && pwd)"
+trap 'rm -rf "$fixture_root"' EXIT
+
+stub_bin="$fixture_root/stub-bin"
+mkdir -p "$stub_bin"
+cat > "$stub_bin/limactl" <<STUB
+#!/bin/sh
+[ "\${1:-}" = start ] && exit $LIMA_START_RC
+exit 0
+STUB
+chmod +x "$stub_bin/limactl"
+
+git_c() {
+	git -c user.email=test@example.com -c user.name=test -c init.defaultBranch=main "$@"
+}
+
+# run_spawn_in REPO ARGS... -- like run_spawn, against REPO with the stub.
+run_spawn_in() {
+	spawn_repo="$1"
+	shift
+	if spawn_output="$(cd "$spawn_repo" && PATH="$stub_bin:$PATH" SANDBOX_WORKTREE_ROOT="$fixture_root/sandbox-root" "$SPAWN" "$@" 2>&1)"; then
+		spawn_rc=0
+	else
+		spawn_rc=$?
+	fi
+}
+
+# assert_reached_limactl MESSAGE -- the last run_spawn_in got past every
+# check and worktree step, as far as the stubbed `limactl start`.
+assert_reached_limactl() {
+	if [ "$spawn_rc" = "$LIMA_START_RC" ]; then
+		echo "PASS: $1"
+	else
+		echo "FAIL: $1 (exit $spawn_rc, output: $spawn_output)"
+		failures=$((failures + 1))
+	fi
+}
+
+# An origin whose default branch is main, a clone of it (so origin/HEAD ->
+# origin/main is set the way `git clone` sets it) with a feature branch
+# checked out, and then origin's main moving on after the clone.
+git_c init -q --bare "$fixture_root/origin.git"
+git_c clone -q "$fixture_root/origin.git" "$fixture_root/seed" 2>/dev/null
+git_c -C "$fixture_root/seed" commit -q --allow-empty -m "main 1"
+git_c -C "$fixture_root/seed" push -q origin main
+git_c clone -q "$fixture_root/origin.git" "$fixture_root/repo"
+repo="$fixture_root/repo"
+git_c -C "$repo" checkout -q -b feature
+git_c -C "$repo" commit -q --allow-empty -m "feature work"
+git_c -C "$fixture_root/seed" commit -q --allow-empty -m "main 2"
+git_c -C "$fixture_root/seed" push -q origin main
+
+old_main="$(git -C "$repo" rev-parse main)"
+origin_main="$(git -C "$fixture_root/seed" rev-parse main)"
+feature_tip="$(git -C "$repo" rev-parse feature)"
+
+# --- --from <ref> is honoured, and never fetches ---
+
+run_spawn_in "$repo" from-task --template none --from feature
+assert_reached_limactl "spawn --from gets as far as limactl start"
+assert_eq "$feature_tip" "$(git -C "$repo" rev-parse from-task 2>/dev/null)" "spawn --from feature branches the task from feature"
+assert_contains "$spawn_output" "from 'feature' (--from)" "spawn says which start point --from chose"
+assert_eq "$old_main" "$(git -C "$repo" rev-parse main)" "spawn --from doesn't fetch the default branch"
+
+# --- default start point: the default branch, refreshed, not the checkout ---
+
+run_spawn_in "$repo" default-task --template none
+assert_reached_limactl "spawn without --from gets as far as limactl start"
+assert_eq "$origin_main" "$(git -C "$repo" rev-parse default-task 2>/dev/null)" \
+	"spawn without --from branches from origin's main (fast-forwarded), not the checked-out feature branch"
+assert_eq "$origin_main" "$(git -C "$repo" rev-parse main)" "spawn fast-forwards the local default branch from origin"
+assert_eq "$feature_tip" "$(git -C "$repo" rev-parse HEAD)" "spawn leaves the host's checkout alone"
+assert_contains "$spawn_output" "from 'main' (the repo's default branch" "spawn says it branched from the default branch"
+
+# --- --from is ignored, with a note, for a branch that already exists ---
+
+git -C "$repo" branch existing-task feature
+run_spawn_in "$repo" existing-task --template none --from main
+assert_contains "$spawn_output" "--from 'main' ignored" "spawn notes --from is ignored when the branch already exists"
+assert_eq "$feature_tip" "$(git -C "$repo" rev-parse existing-task)" "spawn leaves an existing branch where it was despite --from"
+
+# --- an unknown --from ref is refused before anything is created ---
+
+run_spawn_in "$repo" bad-from-task --template none --from no-such-ref
+assert_exit_code 1 "$spawn_rc" "spawn refuses a --from that isn't a commit"
+assert_contains "$spawn_output" "no-such-ref" "spawn's bad --from error names the ref"
+assert_not_ok "spawn creates no branch for a bad --from" git -C "$repo" rev-parse --verify --quiet refs/heads/bad-from-task
+
+# --- default branch checked out on the host: no fast-forward, a warning ---
+
+git_c -C "$fixture_root/seed" commit -q --allow-empty -m "main 3"
+git_c -C "$fixture_root/seed" push -q origin main
+git -C "$repo" checkout -q main
+behind_main="$(git -C "$repo" rev-parse main)"
+run_spawn_in "$repo" behind-task --template none
+assert_reached_limactl "spawn carries on when the default branch can't be fast-forwarded"
+assert_eq "$behind_main" "$(git -C "$repo" rev-parse behind-task 2>/dev/null)" "spawn branches from local main when it can't be fast-forwarded"
+assert_contains "$spawn_output" "local 'main' is 1 commit(s) behind 'origin/main'" "spawn warns how far behind origin the local default branch is"
+assert_eq "$behind_main" "$(git -C "$repo" rev-parse main)" "spawn doesn't move a checked-out default branch"
+git -C "$repo" checkout -q feature
+
+# --- fetch failure (no network, gone remote) is non-fatal ---
+
+git -C "$repo" remote set-url origin "$fixture_root/no-such-remote.git"
+run_spawn_in "$repo" offline-task --template none
+assert_reached_limactl "spawn carries on when the fetch fails"
+assert_eq "$(git -C "$repo" rev-parse main)" "$(git -C "$repo" rev-parse offline-task 2>/dev/null)" "spawn branches from local main when the fetch fails"
+
+# --- no origin at all: falls back to HEAD ---
+
+no_origin="$fixture_root/no-origin"
+git_c init -q "$no_origin"
+git_c -C "$no_origin" commit -q --allow-empty -m init
+git_c -C "$no_origin" checkout -q -b topic
+git_c -C "$no_origin" commit -q --allow-empty -m "topic work"
+run_spawn_in "$no_origin" head-task --template none
+assert_reached_limactl "spawn with no origin gets as far as limactl start"
+assert_eq "$(git -C "$no_origin" rev-parse topic)" "$(git -C "$no_origin" rev-parse head-task 2>/dev/null)" "spawn with no origin branches from HEAD"
+assert_contains "$spawn_output" "from HEAD (topic" "spawn says it fell back to HEAD"
+
+# --- --template: the documented name, `list`, and bad values ---
+
+run_spawn_in "$no_origin" --template list
+assert_exit_code 0 "$spawn_rc" "spawn --template list exits 0"
+assert_contains "$spawn_output" "python3.12" "spawn --template list lists the templates"
+
+run_spawn_in "$no_origin" bogus-template-task --template bogus-name
+assert_exit_code 1 "$spawn_rc" "spawn refuses an unrecognized --template"
+assert_contains "$spawn_output" "unrecognized --template 'bogus-name'" "spawn's unrecognized-template error names the flag and value"
+
+# --- .pj/sandbox-template: the per-repo default ---
+
+mkdir -p "$no_origin/.pj"
+printf 'none\n' > "$no_origin/.pj/sandbox-template"
+run_spawn_in "$no_origin" file-task
+assert_reached_limactl "spawn with no flag takes its template from .pj/sandbox-template"
+
+printf '  bogus-from-file\n' > "$no_origin/.pj/sandbox-template"
+run_spawn_in "$no_origin" flag-wins-task --template none
+assert_reached_limactl "an explicit --template wins over .pj/sandbox-template"
+
+run_spawn_in "$no_origin" bad-file-task
+assert_exit_code 1 "$spawn_rc" "spawn refuses an unrecognized name from .pj/sandbox-template"
+assert_contains "$spawn_output" "unrecognized template 'bogus-from-file' (from $no_origin/.pj/sandbox-template)" \
+	"spawn's bad-name-from-file error names the file as the source"
+assert_not_ok "spawn creates no branch for a bad name from .pj/sandbox-template" git -C "$no_origin" rev-parse --verify --quiet refs/heads/bad-file-task
+
+rm -rf "$fixture_root"
+trap - EXIT
 
 # No real VM boots here, so this checks the source: `limactl start` must pass
 # a boot timeout well past Lima's 10-minute default. A first boot downloads the

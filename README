@@ -153,15 +153,20 @@ person can check, step 5 is where you check it. Everything else is mechanical.
 **1. Spawn a sandbox, from the repo you want to work on.**
 
     $ cd ~/code/my-project
-    $ pj-sbx-spawn add-csv-export --base python3.12 --no-creds
+    $ pj-sbx-spawn add-csv-export --template python3.12 --no-creds
 
 The task name becomes the branch, the worktree directory, the Lima VM, and the
-`ssh` host alias -- one name for the whole task. The worktree is created beside
+`ssh` host alias -- one name for the whole task. The branch starts from the
+repo's default branch (`main`, per `origin/HEAD`, fast-forwarded from origin
+first when possible), not from whatever you have checked out; pass
+`--from <ref>` to start it elsewhere. The worktree is created beside
 the repo, as `~/code/my-project-worktree-add-csv-export`: security software
 that only allows executables under certain root paths still lets the
 worktree's own build output run. (The Lima config and integrity manifest stay
-under `~/.sandbox-worktrees/my-project/lima-configs/`.) `--base list` shows the
-available provisioning templates; `--base none` is a bare VM. Use `--no-creds`
+under `~/.sandbox-worktrees/my-project/lima-configs/`.) `--template list` shows
+the available provisioning templates; `--template none` is a bare VM. A repo
+that always wants the same one can name it in `.pj/sandbox-template` and drop
+the flag. Use `--no-creds`
 for anything you plan to leave running unattended (see Containment below), and
 add `--ports 8000` if you need to reach a dev server from the host.
 
@@ -402,18 +407,31 @@ later with everything where you left it.
 
 ### Commands
 
-- `pj-sbx-spawn <task-name> --base <name> [--ports <list>] [--post-create
-  <path-or-command>]` -- creates a new branch + worktree on the host, boots a
+- `pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <list>]
+  [--post-create <path-or-command>]` -- creates a new branch + worktree on the host, boots a
   Lima VM with that worktree mounted read-write, and wires up a VS Code
   Remote-SSH-ready `ssh <task-name>` entry. Every VM gets Docker, Node, the
   Claude Code/GitHub Copilot CLIs, `gh`, git-lfs, and nginx (installed with
   its system service stopped and disabled) unconditionally.
 
-  - `--base <name>` is **required** and single-valued: it names one of the
-    provisioning templates under `sandbox/templates/` (or
-    `local/sandbox/templates/`, which wins on a name collision). `--base none`
-    is the bare VM, made an explicit choice rather than a default.
-    `--base list` prints the valid names and exits.
+  - `--template <name>` is **required** (unless the repo has a default, below)
+    and single-valued: it names one of the provisioning templates under
+    `sandbox/templates/` (or `local/sandbox/templates/`, which wins on a name
+    collision). `--template none` is the bare VM, made an explicit choice
+    rather than a default. `--template list` prints the valid names and
+    exits. `--base <name>`, its original name, is still accepted as an alias.
+  - `.pj/sandbox-template` at the repo root, if present, supplies the
+    template when no flag is given: its first non-blank line, trimmed. An
+    explicit flag wins over it; an unknown name in it is refused the same way
+    as an unknown flag value, naming the file.
+  - `--from <ref>` sets where a **new** task branch starts. Without it, that's
+    the repo's default branch from `origin/HEAD` (e.g. `main`), refreshed first
+    with a fast-forward-only `git fetch origin main:main` -- git refuses that
+    when `main` is checked out in some worktree or has diverged, in which case
+    spawn fetches `origin/main` only and warns if local `main` is behind. No
+    network is fine: the fetch is best-effort. No `origin/HEAD` falls back to
+    HEAD, and `--from HEAD` asks for that explicitly. An explicit `--from`
+    never fetches, and is ignored (with a note) when the branch already exists.
   - `--ports <comma-separated-list>` forwards each listed guest port to the
     same host port when it's free, or to the first free port scanning upward
     from it -- so the same project can run in several sandboxes at once
@@ -631,7 +649,7 @@ whatever is running in it.
 
 For an unattended agent, also withhold the credentials it doesn't need:
 
-    $ pj-sbx-spawn <task-name> --base none --no-creds
+    $ pj-sbx-spawn <task-name> --template none --no-creds
 
 That skips forwarding the host's `gh` auth token and drops the `~/.config/gh`,
 `~/.aws` and `AWS_PROFILE` passthroughs, leaving the VM able to read and write

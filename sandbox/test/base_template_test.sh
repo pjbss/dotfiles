@@ -175,7 +175,7 @@ rm -rf "$list_templates_dir" "$list_local_dir"
 
 # --- sandbox_base_template_names_block ---
 #
-# Shared "Available --base names:" header + indented list that --help and
+# Shared "Available --template names:" header + indented list that --help and
 # every --base-related usage/error message in pj-sbx-spawn now print
 # together, so the formatting/coloring only needs describing once here.
 
@@ -183,7 +183,7 @@ names_block_dir="$(mktemp -d)"
 names_block_local_dir="$(mktemp -d)"
 touch "$names_block_dir/python3.12" "$names_block_dir/none"
 
-assert_eq "Available --base names:
+assert_eq "Available --template names:
   none
   python3.12" "$(sandbox_base_template_names_block "$names_block_dir" "$names_block_local_dir")" \
 	"sandbox_base_template_names_block prints a header followed by the indented, sorted name list (plain, no color vars set)"
@@ -191,7 +191,7 @@ assert_eq "Available --base names:
 C_CYAN="<CYAN>"
 C_RESET="<RESET>"
 
-assert_eq "<CYAN>Available --base names:<RESET>
+assert_eq "<CYAN>Available --template names:<RESET>
   none
   python3.12" "$(sandbox_base_template_names_block "$names_block_dir" "$names_block_local_dir")" \
 	"sandbox_base_template_names_block wraps the header in \$C_CYAN/\$C_RESET when set"
@@ -199,6 +199,35 @@ assert_eq "<CYAN>Available --base names:<RESET>
 unset C_CYAN C_RESET
 
 rm -rf "$names_block_dir" "$names_block_local_dir"
+
+# --- sandbox_template_name_from_file (a repo's .pj/sandbox-template) ---
+
+template_file_dir="$(mktemp -d)"
+
+printf '\n   \n  python3.12  \r\nnone\n' > "$template_file_dir/padded"
+assert_eq "python3.12" "$(sandbox_template_name_from_file "$template_file_dir/padded")" \
+	"sandbox_template_name_from_file takes the first non-blank line, trimmed (CRLF included)"
+
+printf 'none' > "$template_file_dir/no-newline"
+assert_eq "none" "$(sandbox_template_name_from_file "$template_file_dir/no-newline")" \
+	"sandbox_template_name_from_file reads a file with no trailing newline"
+
+printf '\n  \n' > "$template_file_dir/blank"
+if sandbox_template_name_from_file "$template_file_dir/blank" >/dev/null; then
+	echo "FAIL: sandbox_template_name_from_file returns non-zero for an all-blank file"
+	failures=$((failures + 1))
+else
+	echo "PASS: sandbox_template_name_from_file returns non-zero for an all-blank file"
+fi
+
+if sandbox_template_name_from_file "$template_file_dir/absent" >/dev/null; then
+	echo "FAIL: sandbox_template_name_from_file returns non-zero for a missing file"
+	failures=$((failures + 1))
+else
+	echo "PASS: sandbox_template_name_from_file returns non-zero for a missing file"
+fi
+
+rm -rf "$template_file_dir"
 
 # --- directory-shaped --base templates (issue 010) ---
 

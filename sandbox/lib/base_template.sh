@@ -1,6 +1,7 @@
 # base_template.sh
 #
-# `--base <name>` resolution for `pj-sbx-spawn` (issue 003): each valid
+# `--template <name>` resolution for `pj-sbx-spawn` (issue 003; the flag was
+# first named `--base`, still accepted as an alias): each valid
 # name is a file under sandbox/templates/, so adding a new one is a
 # one-file change with no lookup table to keep in sync. Extended by issue
 # 009 to also search a second, gitignored `local/sandbox/templates/`
@@ -222,9 +223,9 @@ sandbox_base_template_list() {
 
 # sandbox_base_template_names_block CHECKED_IN_DIR LOCAL_DIR
 #
-# Prints a human-readable "Available --base names:" header followed by
+# Prints a human-readable "Available --template names:" header followed by
 # sandbox_base_template_list's sorted, tagged names, each indented two
-# spaces -- the exact block `--help` and every `--base`-related usage/
+# spaces -- the exact block `--help` and every `--template`-related usage/
 # error message in pj-sbx-spawn share, so this output only needs
 # describing (and coloring) in one place. Wraps the header in
 # $C_CYAN/$C_RESET if already set in the environment (see
@@ -235,6 +236,21 @@ sandbox_base_template_names_block() {
 	checked_in_dir="$1"
 	local_dir="$2"
 
-	printf '%sAvailable --base names:%s\n' "${C_CYAN:-}" "${C_RESET:-}"
+	printf '%sAvailable --template names:%s\n' "${C_CYAN:-}" "${C_RESET:-}"
 	sandbox_base_template_list "$checked_in_dir" "$local_dir" | sed 's/^/  /'
+}
+
+# sandbox_template_name_from_file PATH
+#
+# Prints the per-repo default template name kept in PATH (a repo's
+# `.pj/sandbox-template`): its first non-blank line, with surrounding
+# whitespace (including a CRLF's \r) trimmed. Returns 1, printing nothing, if
+# PATH doesn't exist or has no non-blank line. Lets a repo that always wants
+# the same provisioning say so once, instead of every spawn repeating
+# `--template`; the caller validates the name exactly as it would a flag value.
+sandbox_template_name_from_file() {
+	[ -f "$1" ] || return 1
+	template_file_name="$(awk 'NF { sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1")"
+	[ -n "$template_file_name" ] || return 1
+	echo "$template_file_name"
 }

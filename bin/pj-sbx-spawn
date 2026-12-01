@@ -41,17 +41,34 @@
 # no matter how many times you reconnect (confirmed directly; see the
 # comment above the relevant block below for the full explanation).
 #
-# Usage: pj-sbx-spawn <task-name> --base <name> [--ports <comma-separated-list>] [--post-create <path-or-command>] [--no-creds] [--with-issues] [--help|-h]
+# Usage: pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--no-creds] [--with-issues] [--help|-h]
 #
-# --base <name> is required and single-valued (no comma-separated/combined
+# --template <name> is single-valued (no comma-separated/combined
 # templates): it selects one of the named provisioning templates under
 # sandbox/templates/ (see sandbox/lib/base_template.sh), including `none`
 # for today's bare-VM provisioning made an explicit, nameable choice.
+# `--base <name>` is still accepted as an alias (its original name, renamed
+# because it read like `gh stack init --base` in the same workflow).
+# When neither flag is given, the name comes from the repo's
+# `.pj/sandbox-template` file (first non-blank line), so a repo that always
+# wants the same provisioning can say so once; an explicit flag wins over
+# the file. With neither, spawn refuses -- there's no implicit default.
 # `--help`/`-h` lists every currently-valid name below (read straight from
 # sandbox/templates/, so it can't drift out of sync as templates are
-# added/removed); `--base list` prints that same list on its own (one name
-# per line) and exits, without requiring a task name or touching any
+# added/removed); `--template list` prints that same list on its own (one
+# name per line) and exits, without requiring a task name or touching any
 # branch/worktree/VM.
+#
+# --from <ref> is optional, and sets where a *new* task branch starts. By
+# default that's the repo's default branch (from origin/HEAD, e.g. `main`),
+# first fast-forwarded from origin when git can do so without touching a
+# working tree (best-effort: offline just means branching from what's local,
+# with a warning if local is known to be behind). Without an origin/HEAD it
+# falls back to HEAD. `--from HEAD` branches from whatever the host has
+# checked out, which is what spawn did before this flag existed -- and what
+# left task branches sitting on unrelated feature branches or a stale main.
+# An explicit --from never fetches. Ignored, with a note, when the task's
+# branch already exists (attach/resume): that branch keeps its own history.
 #
 # --ports <comma-separated-list> is optional: each listed guest port (e.g.
 # `--ports 8000,5432`) is forwarded to that same host port when it's free,
@@ -124,7 +141,7 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 
 templates_dir="$DOTFILES_HOME/sandbox/templates"
 
-# Gitignored, machine/company-specific --base templates (issue 009 --
+# Gitignored, machine/company-specific --template templates (issue 009 --
 # see issues/prd-local-templates.md): merged with templates_dir above by
 # every sandbox_base_template_* call below, local wins on a name
 # collision. Doesn't need to exist -- see local/ in the README.
@@ -150,6 +167,11 @@ done
 
 task_name=""
 base_name=""
+# Which flag (or file) base_name came from, so an error names what the user
+# actually typed -- `--base` still works, and the file needs naming outright.
+base_source=""
+from_ref=""
+from_given=""
 ports_arg=""
 post_create_value=""
 no_creds=""
@@ -165,9 +187,15 @@ while [ $# -gt 0 ]; do
 			with_issues=1
 			shift
 			;;
-		--base)
+		--template | --base)
+			base_source="$1"
 			base_name="${2:-}"
-			shift 2
+			[ $# -ge 2 ] && shift 2 || shift
+			;;
+		--from)
+			from_given=1
+			from_ref="${2:-}"
+			[ $# -ge 2 ] && shift 2 || shift
 			;;
 		--ports)
 			ports_arg="${2:-}"
@@ -191,15 +219,31 @@ fi
 
 if [ -z "$task_name" ]; then
 	{
-		printf '%sUsage:%s pj-sbx-spawn <task-name> --base <name> [--ports <comma-separated-list>] [--post-create <path-or-command>] [--no-creds] [--with-issues]\n\n' "$C_BOLD" "$C_RESET"
+		printf '%sUsage:%s pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--no-creds] [--with-issues]\n\n' "$C_BOLD" "$C_RESET"
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
 	} >&2
 	exit 1
 fi
 
+if [ -n "$from_given" ] && [ -z "$from_ref" ]; then
+	printf '%spj-sbx-spawn:%s --from needs a ref (a branch, tag or commit; --from HEAD for the checked-out one)\n' "$C_RED" "$C_RESET" >&2
+	exit 1
+fi
+
+# No flag: fall back to the repo's own default, if it keeps one. Outside a git
+# repo there's no file to read; the repo check further down reports that.
+if [ -z "$base_source" ] && template_repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+	template_file="$template_repo_root/.pj/sandbox-template"
+	if base_name="$(sandbox_template_name_from_file "$template_file")"; then
+		base_source="$template_file"
+	else
+		base_name=""
+	fi
+fi
+
 if [ -z "$base_name" ]; then
 	{
-		printf '%spj-sbx-spawn:%s --base <name> is required\n\n' "$C_RED" "$C_RESET"
+		printf '%spj-sbx-spawn:%s --template <name> is required (or put a default name in the repo'"'"'s .pj/sandbox-template)\n\n' "$C_RED" "$C_RESET"
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
 	} >&2
 	exit 1
@@ -207,7 +251,10 @@ fi
 
 if ! base_template_path="$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" "$base_name")"; then
 	{
-		printf "%spj-sbx-spawn:%s unrecognized --base '%s'\n\n" "$C_RED" "$C_RESET" "$base_name"
+		case "$base_source" in
+			--*) printf "%spj-sbx-spawn:%s unrecognized %s '%s'\n\n" "$C_RED" "$C_RESET" "$base_source" "$base_name" ;;
+			*) printf "%spj-sbx-spawn:%s unrecognized template '%s' (from %s)\n\n" "$C_RED" "$C_RESET" "$base_name" "$base_source" ;;
+		esac
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
 	} >&2
 	exit 1
@@ -243,6 +290,14 @@ if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
 fi
 
 repo_root="$(git rev-parse --show-toplevel)"
+
+# Checked up front, before anything is written, even though --from only
+# matters for a branch that doesn't exist yet: a typo'd ref is a mistake
+# either way, and finding out after the VM boots would be worse.
+if [ -n "$from_ref" ] && ! git -C "$repo_root" rev-parse --verify --quiet "$from_ref^{commit}" >/dev/null; then
+	printf "%spj-sbx-spawn:%s --from '%s' isn't a commit in this repo\n" "$C_RED" "$C_RESET" "$from_ref" >&2
+	exit 1
+fi
 
 # The repo's real (common) git directory -- NOT repo_root itself. A linked
 # worktree's `.git` is a file pointing at an absolute host path under this
@@ -299,6 +354,10 @@ worktree_action="$(sandbox_resolve_worktree_action "$repo_root" "$worktree_path"
 	exit 1
 }
 
+if [ -n "$from_ref" ] && [ "$worktree_action" != create ]; then
+	echo "pj-sbx-spawn: note: --from '$from_ref' ignored -- branch '$instance_name' already exists, and keeps its own history"
+fi
+
 case "$worktree_action" in
 	resume)
 		echo "pj-sbx-spawn: resuming branch/worktree at '$worktree_path' (left behind by a prior teardown)..."
@@ -308,8 +367,31 @@ case "$worktree_action" in
 		git -C "$repo_root" worktree add "$worktree_path" "$instance_name"
 		;;
 	*)
-		echo "pj-sbx-spawn: creating branch '$instance_name' and worktree at '$worktree_path'..."
-		git -C "$repo_root" worktree add -b "$instance_name" "$worktree_path"
+		# Where the new branch starts (see --from in the header). The
+		# default-branch refresh never touches a working tree, and a failed
+		# fetch only costs freshness, never the spawn.
+		if [ -n "$from_ref" ]; then
+			start_point="$from_ref"
+			start_desc="'$from_ref' (--from)"
+		elif default_branch="$(sandbox_default_branch "$repo_root")"; then
+			sandbox_refresh_default_branch "$repo_root" "$default_branch"
+			if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$default_branch"; then
+				start_point="$default_branch"
+			else
+				start_point="origin/$default_branch"
+			fi
+			start_desc="'$start_point' (the repo's default branch, per origin/HEAD)"
+		else
+			start_point=HEAD
+			head_branch="$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null || echo 'detached HEAD')"
+			start_desc="HEAD ($head_branch -- no origin/HEAD to find the default branch from)"
+		fi
+		start_commit="$(git -C "$repo_root" rev-parse --short "$start_point^{commit}")"
+		echo "pj-sbx-spawn: creating branch '$instance_name' from $start_desc at $start_commit, and worktree at '$worktree_path'..."
+		# --no-track: the task branch is pushed under its own name later, so
+		# it shouldn't inherit its start point (possibly origin/<default>) as
+		# an upstream.
+		git -C "$repo_root" worktree add --no-track -b "$instance_name" "$worktree_path" "$start_point"
 		;;
 esac
 
