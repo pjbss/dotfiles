@@ -100,7 +100,7 @@ mounts:
   writable: true
 __SANDBOX_BASE_MOUNTS__
 
-# Docker, Node/npm, git-lfs, and the Claude Code/GitHub CLI/GitHub Copilot
+# Docker, Node/npm, git-lfs, nginx, and the Claude Code/GitHub CLI/GitHub Copilot
 # CLIs, unconditionally (issue 008: "Docker itself is available inside
 # every spawned VM" -- extended here to the three agent-facing CLIs and to
 # git-lfs, since without them the ~/.config/gh credential mount and the
@@ -159,10 +159,24 @@ provision:
     command -v git-lfs >/dev/null 2>&1 || need="$need git-lfs"
     command -v zsh >/dev/null 2>&1 || need="$need zsh"
 
+    # nginx, for project Makefiles that run it themselves (sparkwatch/
+    # frontend). The package enables and starts a default site on port 80;
+    # stop and disable it so it can't squat on the port a project's own
+    # nginx wants. Only on first install, so a re-boot doesn't undo a
+    # deliberate `systemctl enable nginx` inside the VM.
+    fresh_nginx=""
+    if ! command -v nginx >/dev/null 2>&1; then
+      need="$need nginx"
+      fresh_nginx=1
+    fi
+
     if [ -n "$need" ]; then
       apt-get update
       # $need is a space-separated package list: word splitting intended.
       DEBIAN_FRONTEND=noninteractive apt-get install -y $need
+    fi
+    if [ -n "$fresh_nginx" ]; then
+      systemctl disable --now nginx
     fi
 
     usermod -aG docker {{.User}}

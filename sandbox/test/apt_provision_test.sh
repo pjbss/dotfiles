@@ -58,7 +58,7 @@ for creds in yes no; do
 		[ "${gh_repo_line:-999999}" -lt "${update_line:-0}" ]
 
 	queue="$(queued "$steps")"
-	for pkg in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs npm gh git-lfs zsh; do
+	for pkg in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs npm gh git-lfs nginx zsh; do
 		assert_eq "$pkg" "$(printf '%s\n' "$queue" | grep -xF -- "$pkg" || true)" \
 			"the system step (creds=$creds) queues $pkg for the batched install"
 	done
