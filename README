@@ -344,8 +344,9 @@ failed, leaving the run's commits in place, since each was reviewed and green
 on its own. A run that completed nothing, or stopped early on an issue, has
 no sweep.
 
-A full queue takes a while, so start it under `tmux` if you don't want to hold
-the ssh session open for it.
+A full queue takes a while, and a loop started straight from an ssh shell dies
+with that session. `pj-sbx-run` (below) runs it in a tmux session in the VM for
+you; by hand, start it under `tmux` yourself (every VM has it).
 
 **4a. Check what the run did, from the host.**
 
@@ -364,10 +365,20 @@ halves in one command:
 
     $ pj-sbx-run add-csv-export --max-issues 1
 
-It verifies, dispatches that same `pj-run-issues` over ssh, and verifies again
-whatever the loop exits with. It lands in `/workspace`; add `--project-dir` if
-the project is a subdirectory of the worktree. The tradeoff is the ssh session: lose it and the
-loop dies mid-issue, where `pj-run-issues` in the VM under tmux doesn't care.
+It verifies, starts that same `pj-run-issues` in a tmux session in the VM
+(named `pj-run-issues`) and attaches to it over ssh, and verifies again
+whatever the loop exits with, exiting with the loop's status. It lands in
+`/workspace`; add `--project-dir` if the project is a subdirectory of the
+worktree.
+
+Losing the ssh session doesn't lose the loop. Detach on purpose (Ctrl-b d) or
+drop the connection and the loop carries on in the VM; `pj-sbx-run` still runs
+the check as a mid-run look, says the loop is still running, and exits 0. Run
+`pj-sbx-run add-csv-export` again to re-attach -- it won't start a second loop,
+and says so if you passed loop arguments -- and it verifies once the loop
+finishes. If you never re-attach, `pj-sbx-teardown` still verifies. A VM
+spawned before tmux was provisioned has none, so there it falls back to plain
+ssh, where a dropped connection does kill the loop.
 
 **5. Review and test by hand.** On the host, where the worktree also lives:
 
@@ -411,8 +422,8 @@ later with everything where you left it.
   [--post-create <path-or-command>]` -- creates a new branch + worktree on the host, boots a
   Lima VM with that worktree mounted read-write, and wires up a VS Code
   Remote-SSH-ready `ssh <task-name>` entry. Every VM gets Docker, Node, the
-  Claude Code/GitHub Copilot CLIs, `gh`, git-lfs, and nginx (installed with
-  its system service stopped and disabled) unconditionally.
+  Claude Code/GitHub Copilot CLIs, `gh`, git-lfs, tmux, and nginx (installed
+  with its system service stopped and disabled) unconditionally.
 
   - `--template <name>` is **required** (unless the repo has a default, below)
     and single-valued: it names one of the provisioning templates under
@@ -457,13 +468,14 @@ later with everything where you left it.
   anywhere on the host it shouldn't have. See Containment below.
 - `pj-sbx-run <task-name> [--project-dir DIR] [pj-run-issues args...]` --
   host-side convenience wrapper: verifies the sandbox, runs `pj-run-issues`
-  inside it over ssh, and verifies again however the loop exits.
-  `--project-dir` (default `/workspace`) is consumed here rather than passed
-  on, and says where in the guest the loop runs.
-  Equivalent to running `pj-run-issues`
-  in the VM yourself and `pj-sbx-verify` on the host afterwards, which is the
-  better shape when you're already inside the VM or the run is long enough to
-  outlive an ssh session.
+  inside it in a tmux session attached over ssh, and verifies again however
+  the loop exits. Detaching or a dropped connection leaves the loop running
+  (it verifies mid-run and exits 0); running it again re-attaches instead of
+  starting a second loop. `--project-dir` (default `/workspace`) is consumed
+  here rather than passed on, and says where in the guest the loop runs.
+  Equivalent to running `pj-run-issues` under tmux in the VM yourself and
+  `pj-sbx-verify` on the host afterwards, which is the better shape when
+  you're already inside the VM.
 - `pj-stack-verify [--test-cmd CMD]` -- runs the test gate on every branch of
   the current `gh stack`, bottom layer first, stops at the first one that
   fails and names it, then checks the branch you started on back out. The

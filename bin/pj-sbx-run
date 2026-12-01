@@ -10,6 +10,18 @@
 # look at what this run actually did. Both run on the host, where the guest
 # cannot interfere with them.
 #
+# The loop runs in a guest tmux session named `pj-run-issues`, attached over
+# `ssh -t`, so a dropped connection or a deliberate detach (Ctrl-b d) leaves it
+# running. When the attach returns with the loop still going, this verifies
+# anyway as a mid-run check, says so, and exits 0; `pj-sbx-run <task-name>`
+# again re-attaches to the same session rather than starting a second loop
+# (loop arguments given then are ignored, and it says so). Once the loop has
+# finished, it verifies and exits with the loop's own status -- which tmux
+# doesn't pass on, so the session writes it to a file in the guest for this to
+# read back. pj-sbx-teardown verifies too, so a loop you never re-attach to is
+# still checked before the sandbox goes. A VM provisioned before tmux was
+# added falls back to plain `ssh -t`, where a dropped connection kills the loop.
+#
 # Everything after the task name is passed through to pj-run-issues, so see
 # `pj-run-issues --help` for --max-issues, --test-cmd, --no-review and
 # --dry-run. The one exception is --project-dir, which this consumes.
@@ -26,6 +38,8 @@
 #   pj-sbx-spawn my-task --base none --no-creds
 #   pj-sbx-ssh my-task          # plan interactively: pj-clarify, pj-write-prd, pj-write-plan, pj-plan-issues
 #   pj-sbx-run my-task --max-issues 1
+#   # Ctrl-b d (or the connection drops): the loop carries on in the VM
+#   pj-sbx-run my-task          # re-attach
 #
 # The loop itself lives in the guest because that's where the work happens;
 # bin/ is already on the guest's PATH via the read-only dotfiles mount, so
@@ -83,6 +97,8 @@ remote_quote() {
 # command's own and must not reach pj-run-issues, which would reject it.
 project_dir="/workspace"
 loop_args=""
+had_args=""
+[ $# -gt 0 ] && had_args=1
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--project-dir)
@@ -116,21 +132,117 @@ verify() {
 	exit 1
 }
 
+tampered="the sandbox wrote to the host's git directory during this run (see above). Do not run any git command in this repo on the host until you have looked."
+
 verify "refusing to dispatch to a sandbox that already fails its integrity check (see above)."
 
-printf "%spj-sbx-run:%s dispatching the issue loop into '%s'...\n\n" "$C_CYAN" "$C_RESET" "$instance_name"
+# One loop per VM, under a fixed session name, so a later `pj-sbx-run <task>`
+# finds it without being told anything about the run it's re-attaching to.
+#
+# The status file is in the guest's /tmp rather than the project's
+# issues/runs/ for the same reason: a re-attach doesn't know which
+# --project-dir the loop was started with, so the path can't depend on it. It
+# also keeps this command's bookkeeping out of /workspace, which is the host's
+# own worktree. Losing /tmp on a VM reboot is fine -- the session goes too.
+session="pj-run-issues"
+status_file="/tmp/pj-run-issues.status"
 
-# `|| loop_status=$?` rather than letting `set -e` abort: the post-run
-# integrity check is the most important thing this command does, and it has to
+# One round trip before dispatching: is tmux there at all, and is a loop
+# already running? `=` makes the session name an exact match.
+probe_cmd="if ! command -v tmux >/dev/null 2>&1; then echo no-tmux; elif tmux has-session -t '=$session' 2>/dev/null; then echo running; else echo idle; fi"
+
+# And one after the attach returns. A status file means the loop finished --
+# its session may still be up showing the final output, if the connection went
+# before Enter, so it's closed here. A session with no status file means the
+# loop is still going. Neither means it was killed before it could say.
+after_cmd="if [ -f '$status_file' ]; then printf 'exited %s\\n' \"\$(cat '$status_file')\"; tmux kill-session -t '=$session' 2>/dev/null || true; elif tmux has-session -t '=$session' 2>/dev/null; then echo running; else echo gone; fi"
+
+probe_status=0
+state="$(ssh "$instance_name" "$probe_cmd")" || probe_status=$?
+if [ "$probe_status" -ne 0 ]; then
+	printf "%spj-sbx-run:%s couldn't reach '%s' over ssh (exit %s); nothing was dispatched.\n" \
+		"$C_RED" "$C_RESET" "$instance_name" "$probe_status" >&2
+	exit "$probe_status"
+fi
+
+# `|| attach_status=$?` rather than letting `set -e` abort: the integrity check
+# afterwards is the most important thing this command does, and it has to
 # happen whether the loop succeeded, failed, or was interrupted.
-loop_status=0
-ssh -t "$instance_name" "cd '$project_dir' && pj-run-issues$loop_args" || loop_status=$?
+attach_status=0
+case "$state" in
+	no-tmux)
+		printf "%spj-sbx-run:%s no tmux in '%s' (provisioned before it was added); running over plain ssh, so a dropped connection kills the loop.\n" \
+			"$C_YELLOW" "$C_RESET" "$instance_name"
+		printf "%spj-sbx-run:%s dispatching the issue loop into '%s'...\n\n" "$C_CYAN" "$C_RESET" "$instance_name"
+		ssh -t "$instance_name" "cd '$project_dir' && pj-run-issues$loop_args" || attach_status=$?
 
-printf "\n%spj-sbx-run:%s loop exited %s -- re-checking git directory integrity\n" \
-	"$C_CYAN" "$C_RESET" "$loop_status"
+		printf "\n%spj-sbx-run:%s loop exited %s -- re-checking git directory integrity\n" \
+			"$C_CYAN" "$C_RESET" "$attach_status"
+		verify "$tampered"
+		exit "$attach_status"
+		;;
+	running)
+		if [ -n "$had_args" ]; then
+			printf "%spj-sbx-run:%s a loop is already running in '%s', so the arguments given are ignored; re-attaching to it...\n\n" \
+				"$C_YELLOW" "$C_RESET" "$instance_name"
+		else
+			printf "%spj-sbx-run:%s re-attaching to the loop already running in '%s'...\n\n" \
+				"$C_CYAN" "$C_RESET" "$instance_name"
+		fi
+		ssh -t "$instance_name" "tmux attach-session -t '=$session'" || attach_status=$?
+		;;
+	*)
+		printf "%spj-sbx-run:%s dispatching the issue loop into '%s'...\n\n" "$C_CYAN" "$C_RESET" "$instance_name"
 
-verify "the sandbox wrote to the host's git directory during this run (see above). Do not run any git command in this repo on the host until you have looked."
+		# This becomes tmux's shell command, and the guest's login shell has
+		# already unquoted the ssh string once on the way to tmux -- so the
+		# whole command, per-argument quoting and all, is quoted once more. It
+		# records the status before waiting for Enter, so the final output
+		# stays on screen and a run that ends while detached is still known to
+		# have ended.
+		loop_cmd="cd '$project_dir' && pj-run-issues$loop_args; s=\$?; echo \"\$s\" > '$status_file'; printf '\\npj-run-issues exited %s -- press Enter to close.\\n' \"\$s\"; read -r _"
+		ssh -t "$instance_name" "rm -f '$status_file' && tmux new-session -A -s '$session' $(remote_quote "$loop_cmd")" || attach_status=$?
+		;;
+esac
 
-exit "$loop_status"
+after_status=0
+after="$(ssh "$instance_name" "$after_cmd")" || after_status=$?
+
+case "$after" in
+	"exited "*)
+		loop_status="${after#exited }"
+		case "$loop_status" in
+			'' | *[!0-9]*) loop_status=1 ;;
+		esac
+		printf "\n%spj-sbx-run:%s loop exited %s -- re-checking git directory integrity\n" \
+			"$C_CYAN" "$C_RESET" "$loop_status"
+		verify "$tampered"
+		exit "$loop_status"
+		;;
+	running)
+		printf "\n%spj-sbx-run:%s detached with the loop still running -- checking git directory integrity mid-run\n" \
+			"$C_CYAN" "$C_RESET"
+		verify "$tampered"
+		printf "\n%spj-sbx-run:%s the loop is still running in '%s'. \`pj-sbx-run %s\` re-attaches, and verifies again once it's done; pj-sbx-teardown also verifies.\n" \
+			"$C_CYAN" "$C_RESET" "$instance_name" "$task_name"
+		exit 0
+		;;
+	gone)
+		printf "\n%spj-sbx-run:%s the loop's session ended without recording an exit status (killed?) -- re-checking git directory integrity\n" \
+			"$C_YELLOW" "$C_RESET"
+		verify "$tampered"
+		exit 1
+		;;
+	*)
+		# Can't tell how the loop is doing, but can still check what it touched.
+		printf "\n%spj-sbx-run:%s couldn't reach '%s' after the attach returned (ssh exit %s, attach exit %s); the loop may still be running -- re-checking git directory integrity\n" \
+			"$C_YELLOW" "$C_RESET" "$instance_name" "$after_status" "$attach_status"
+		verify "$tampered"
+		printf "\n%spj-sbx-run:%s \`pj-sbx-run %s\` re-attaches if the loop is still running.\n" \
+			"$C_CYAN" "$C_RESET" "$task_name"
+		[ "$after_status" -ne 0 ] || after_status=1
+		exit "$after_status"
+		;;
+esac
 exit
 }

@@ -7,7 +7,8 @@
 # run one per package plus two inside get.docker.com. Now every third-party
 # repo (Docker, GitHub CLI) is added up front, then a single update, then a
 # single install of whatever is missing. zsh rides along in that batch so
-# pj-sbx-spawn's post-boot bootstrap finds it and skips its own update.
+# pj-sbx-spawn's post-boot bootstrap finds it and skips its own update, and
+# tmux rides along too, so pj-sbx-run's loop can outlive a dropped ssh session.
 
 set -euo pipefail
 
@@ -58,7 +59,7 @@ for creds in yes no; do
 		[ "${gh_repo_line:-999999}" -lt "${update_line:-0}" ]
 
 	queue="$(queued "$steps")"
-	for pkg in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs npm gh git-lfs nginx zsh; do
+	for pkg in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs npm gh git-lfs nginx zsh tmux; do
 		assert_eq "$pkg" "$(printf '%s\n' "$queue" | grep -xF -- "$pkg" || true)" \
 			"the system step (creds=$creds) queues $pkg for the batched install"
 	done

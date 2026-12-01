@@ -100,7 +100,7 @@ mounts:
   writable: true
 __SANDBOX_BASE_MOUNTS__
 
-# Docker, Node/npm, git-lfs, nginx, and the Claude Code/GitHub CLI/GitHub Copilot
+# Docker, Node/npm, git-lfs, nginx, tmux, and the Claude Code/GitHub CLI/GitHub Copilot
 # CLIs, unconditionally (issue 008: "Docker itself is available inside
 # every spawned VM" -- extended here to the three agent-facing CLIs and to
 # git-lfs, since without them the ~/.config/gh credential mount and the
@@ -135,7 +135,8 @@ provision:
     # apt entirely. Docker's repo is added by hand, the way Docker's own
     # manual-install docs do it, rather than via get.docker.com, which runs
     # two updates of its own. zsh is queued here too so pj-sbx-spawn's
-    # post-boot bootstrap finds it and skips its own update.
+    # post-boot bootstrap finds it and skips its own update, and tmux so
+    # pj-sbx-run can run the issue loop in a session that outlives ssh.
     need=""
     codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
     arch="$(dpkg --print-architecture)"
@@ -158,6 +159,7 @@ provision:
     command -v node >/dev/null 2>&1 || need="$need nodejs npm"
     command -v git-lfs >/dev/null 2>&1 || need="$need git-lfs"
     command -v zsh >/dev/null 2>&1 || need="$need zsh"
+    command -v tmux >/dev/null 2>&1 || need="$need tmux"
 
     # nginx, for project Makefiles that run it themselves (sparkwatch/
     # frontend). The package enables and starts a default site on port 80;
