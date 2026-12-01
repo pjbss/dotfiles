@@ -364,9 +364,9 @@ sandbox_repo_gitdir() {
 # Echoes the *origin* repo's directory name, derived from the git directory's
 # parent rather than from the worktree's own basename. That distinction is the
 # whole point: run from inside one of this tool's own spawned worktrees (e.g.
-# ~/.sandbox-worktrees/fire/worktrees/wtools-781), `git rev-parse
-# --show-toplevel` returns that worktree's path, whose basename is the task
-# name ("wtools-781"), not the repo name ("fire") -- which resolved the wrong
+# ~/src/fire-worktree-wtools-781), `git rev-parse
+# --show-toplevel` returns that worktree's path, whose basename
+# ("fire-worktree-wtools-781") is not the repo name ("fire") -- which resolved the wrong
 # sandbox_root entirely and made a real, already-existing sandbox report as not
 # found (confirmed directly). --git-common-dir always points at the original
 # repo's shared .git directory regardless of which worktree it's invoked from.
@@ -380,6 +380,21 @@ sandbox_repo_name() {
 # worktrees, rendered Lima configs, and integrity manifests.
 sandbox_root_for() {
 	echo "${SANDBOX_WORKTREE_ROOT:-$HOME/.sandbox-worktrees}/$1"
+}
+
+# sandbox_worktree_path REPO_GITDIR INSTANCE_NAME
+#
+# Echoes where a task's worktree lives: a sibling of the origin repo, named
+# "<repo>-worktree-<instance>" (so ~/src/fire spawns ~/src/fire-worktree-xyz).
+# Deliberately not under sandbox_root_for's ~/.sandbox-worktrees: endpoint
+# security software only allows executables under certain root paths, so a
+# worktree outside the repo's own parent directory couldn't run its own build
+# output or tooling. Derived from REPO_GITDIR (not --show-toplevel) for the same
+# reason sandbox_repo_name is, so spawning from inside a spawned worktree still
+# lands beside the origin repo.
+sandbox_worktree_path() {
+	origin_root="$(dirname "$1")"
+	echo "$(dirname "$origin_root")/$(basename "$origin_root")-worktree-$2"
 }
 
 # sandbox_shell_quote VALUE

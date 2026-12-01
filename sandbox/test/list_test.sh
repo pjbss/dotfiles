@@ -189,6 +189,21 @@ assert_eq "$expected_same_project" "$same_project_output" \
 
 unset -f limactl
 
+# --- a recorded .worktree path wins over the legacy layout ---
+
+mkdir -p "$fixture_root/siblingrepo/lima-configs"
+touch "$fixture_root/siblingrepo/lima-configs/sib-task.yaml"
+echo "/Users/me/src/siblingrepo-worktree-sib-task" > "$fixture_root/siblingrepo/lima-configs/sib-task.worktree"
+
+limactl() { :; }
+
+sibling_output="$(sandbox_list_entries "$fixture_root" | grep '^sib-task')"
+assert_eq "$(printf 'sib-task\t/Users/me/src/siblingrepo-worktree-sib-task\tstopped\t')" "$sibling_output" \
+	"sandbox_list_entries reports the worktree path pj-sbx-spawn recorded beside the config"
+
+unset -f limactl
+rm -rf "$fixture_root/siblingrepo"
+
 rm -rf "$fixture_root"
 echo "$failures failure(s)"
 [ "$failures" -eq 0 ]

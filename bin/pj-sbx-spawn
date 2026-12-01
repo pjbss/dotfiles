@@ -259,8 +259,7 @@ repo_gitdir="$(cd "$repo_root" && cd "$(git rev-parse --git-common-dir)" && pwd)
 # repo_gitdir's parent, not repo_root's own basename, since repo_root is
 # that same already-a-linked-worktree case repo_gitdir's own comment
 # above accounts for: --show-toplevel there returns the worktree's own
-# path (e.g. .../worktrees/wtools-781), whose basename is the task name,
-# not the repo name. Nesting a spawn inside one of this tool's own spawned
+# path (e.g. ~/src/fire-worktree-wtools-781), whose basename isn't the repo name. Nesting a spawn inside one of this tool's own spawned
 # worktrees would otherwise write into the wrong sandbox_root entirely
 # (confirmed against pj-sbx-teardown hitting the identical bug for a real
 # already-existing sandbox).
@@ -277,10 +276,23 @@ if limactl list --json 2>/dev/null | grep -qF "\"name\":\"$instance_name\""; the
 fi
 
 sandbox_root="${SANDBOX_WORKTREE_ROOT:-$HOME/.sandbox-worktrees}/$repo_name"
-worktree_path="$sandbox_root/worktrees/$instance_name"
 vm_config="$sandbox_root/lima-configs/$instance_name.yaml"
 
-mkdir -p "$sandbox_root/worktrees" "$sandbox_root/lima-configs"
+# The worktree sits beside the origin repo (see sandbox_worktree_path for why),
+# while the Lima config and integrity manifest stay under sandbox_root. A task
+# spawned before that move still has its worktree at the old
+# "$sandbox_root/worktrees/<instance>" location; keep resuming it there rather
+# than trying to attach a second worktree to a branch that's already checked out.
+worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
+legacy_worktree_path="$sandbox_root/worktrees/$instance_name"
+if [ -e "$legacy_worktree_path" ] && git -C "$repo_root" worktree list --porcelain | grep -qxF "worktree $legacy_worktree_path"; then
+	worktree_path="$legacy_worktree_path"
+fi
+
+mkdir -p "$sandbox_root/lima-configs"
+# pj-sbx-list reads this back: the worktree path is no longer derivable from
+# sandbox_root's layout.
+printf '%s\n' "$worktree_path" > "$sandbox_root/lima-configs/$instance_name.worktree"
 
 worktree_action="$(sandbox_resolve_worktree_action "$repo_root" "$worktree_path" "$instance_name")" || {
 	printf "%spj-sbx-spawn:%s '%s' exists but isn't a registered git worktree of this repo -- pick a different task name or remove it first\n" "$C_RED" "$C_RESET" "$worktree_path" >&2

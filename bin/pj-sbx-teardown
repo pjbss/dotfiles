@@ -67,9 +67,9 @@ repo_root="$(git rev-parse --show-toplevel)"
 # basename -- resolved via --git-common-dir rather than --show-toplevel so
 # this still finds the right sandbox_root when pj-sbx-teardown is run from
 # inside one of the tool's own spawned worktrees (e.g.
-# ~/.sandbox-worktrees/fire/worktrees/wtools-781): --show-toplevel there
-# returns that worktree's own path, whose basename is the task name
-# ("wtools-781"), not the repo name ("fire") -- confirmed directly, where
+# ~/src/fire-worktree-wtools-781): --show-toplevel there
+# returns that worktree's own path, whose basename
+# ("fire-worktree-wtools-781") is not the repo name ("fire") -- confirmed directly, where
 # it caused a real, already-existing sandbox to be reported as not found.
 # --git-common-dir, by contrast, always resolves to the original repo's
 # shared .git directory regardless of which worktree it's invoked from
@@ -135,6 +135,6 @@ fi
 ssh_include_file="${SANDBOX_SSH_INCLUDE_FILE:-$HOME/.ssh/pj-sandbox-config}"
 sandbox_ssh_remove_entry "$ssh_include_file" "$instance_name"
 
-rm -f "$vm_config" "$gitdir_manifest"
+rm -f "$vm_config" "$gitdir_manifest" "$sandbox_root/lima-configs/$instance_name.worktree"
 
 echo "pj-sbx-teardown: sandbox '$instance_name' torn down -- worktree and branch left untouched"

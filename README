@@ -156,7 +156,11 @@ person can check, step 5 is where you check it. Everything else is mechanical.
     $ pj-sbx-spawn add-csv-export --base python3.12 --no-creds
 
 The task name becomes the branch, the worktree directory, the Lima VM, and the
-`ssh` host alias -- one name for the whole task. `--base list` shows the
+`ssh` host alias -- one name for the whole task. The worktree is created beside
+the repo, as `~/code/my-project-worktree-add-csv-export`: security software
+that only allows executables under certain root paths still lets the
+worktree's own build output run. (The Lima config and integrity manifest stay
+under `~/.sandbox-worktrees/my-project/lima-configs/`.) `--base list` shows the
 available provisioning templates; `--base none` is a bare VM. Use `--no-creds`
 for anything you plan to leave running unattended (see Containment below), and
 add `--ports 8000` if you need to reach a dev server from the host.
@@ -362,7 +366,7 @@ loop dies mid-issue, where `pj-run-issues` in the VM under tmux doesn't care.
 
 **5. Review and test by hand.** On the host, where the worktree also lives:
 
-    $ cd ~/.sandbox-worktrees/my-project/worktrees/add-csv-export
+    $ cd ~/code/my-project-worktree-add-csv-export
     $ git log --oneline master..            # one commit per issue (or main..)
     $ git show <sha>                        # review them one at a time
     $ cat issues/reviews/001-*.md           # what the reviewer found
@@ -402,7 +406,8 @@ later with everything where you left it.
   <path-or-command>]` -- creates a new branch + worktree on the host, boots a
   Lima VM with that worktree mounted read-write, and wires up a VS Code
   Remote-SSH-ready `ssh <task-name>` entry. Every VM gets Docker, Node, the
-  Claude Code/GitHub Copilot CLIs, `gh`, and git-lfs unconditionally.
+  Claude Code/GitHub Copilot CLIs, `gh`, git-lfs, and nginx (installed with
+  its system service stopped and disabled) unconditionally.
 
   - `--base <name>` is **required** and single-valued: it names one of the
     provisioning templates under `sandbox/templates/` (or

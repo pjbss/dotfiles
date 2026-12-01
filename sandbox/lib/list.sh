@@ -32,8 +32,11 @@ sandbox_port_mapping() {
 #
 # For every "<root>/<repo>/lima-configs/<instance>.yaml" found, prints one
 # tab-separated line: "<instance>\t<worktree-path>\t<status>\t<port-mapping>",
-# where worktree-path is "<root>/<repo>/worktrees/<instance>" (the layout
-# pj-sbx-spawn writes, issue 003), status is whatever
+# where worktree-path is read from the "<instance>.worktree" file pj-sbx-spawn
+# records beside the config (worktrees live beside the origin repo, so the path
+# can't be derived from ROOT), falling back to the older
+# "<root>/<repo>/worktrees/<instance>" layout for sandboxes spawned before that
+# file existed, status is whatever
 # `limactl list --json` reports for that instance name, or "stopped" if
 # limactl has no record of it (e.g. the VM was torn down but the render
 # artifact and worktree still exist -- issue 007 decides whether that
@@ -68,7 +71,11 @@ sandbox_list_entries() {
 
 		instance="$(basename "$config" .yaml)"
 		repo_dir="$(dirname "$(dirname "$config")")"
-		worktree_path="$repo_dir/worktrees/$instance"
+		if [ -f "$repo_dir/lima-configs/$instance.worktree" ]; then
+			worktree_path="$(cat "$repo_dir/lima-configs/$instance.worktree")"
+		else
+			worktree_path="$repo_dir/worktrees/$instance"
+		fi
 
 		status="$(echo "$live_status" | awk -v n="$instance" '$1 == n { print $2 }')"
 		status="${status:-stopped}"

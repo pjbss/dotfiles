@@ -705,5 +705,11 @@ else
 	echo "PASS: lima-template.yaml contains no git/SSH credential references"
 fi
 
+# --- sandbox_worktree_path: a sibling of the origin repo ---
+
+assert_eq "/Users/me/src/fire-worktree-wtools-781" \
+	"$(sandbox_worktree_path /Users/me/src/fire/.git wtools-781)" \
+	"sandbox_worktree_path puts the worktree beside the origin repo as <repo>-worktree-<task>"
+
 echo "$failures failure(s)"
 [ "$failures" -eq 0 ]
