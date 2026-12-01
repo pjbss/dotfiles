@@ -126,12 +126,15 @@
 # Stack mode. When the queue was cut from a plan (its issues carry `## Branch`),
 # each issue is built on its own gh stack branch, one layer per issue, in plan
 # order, and still gets exactly one commit. Before anything runs, the loop
-# refuses if the plan isn't approved or the gh-stack extension isn't
-# available. Per issue: a branch the stack already has is checked out (a run
-# resumed after a stop carries on where it left off, never duplicating or
-# reordering a layer); otherwise the first layer starts the stack with
-# `gh stack init --base <trunk>`, which must be checked out, and later ones
-# go on top with `gh stack top` and `gh stack add`. Every gh call reads
+# refuses if the plan isn't approved, the gh-stack extension isn't
+# available, or a layer's branch can't be created because an existing branch
+# is one of its parent paths. Per issue: a branch the stack already has is
+# checked out (a run resumed after a stop carries on where it left off, never
+# duplicating or reordering a layer); otherwise the first layer starts the
+# stack on the checked-out branch with `gh stack init --base <branch>` --
+# the plan's trunk, or a sandbox worktree's own branch, refused only on a
+# detached HEAD -- and later ones go on top with `gh stack top` and
+# `gh stack add`. Every gh call reads
 # /dev/null, and a failing one stops the run. The end-of-run sweep runs on the
 # top layer. Publishing the stack stays the human's step.
 #
@@ -157,7 +160,9 @@
 # review verdicts, the stack review, the verify result, the test plan and its
 # MT/EC cases, and `gh stack submit` as the next command -- plus, inside a
 # sandbox, the `gh stack init <layers>` to recreate the stack's metadata on the
-# host. Publishing stays the human's step.
+# host. A stack built on a branch other than the plan's trunk gets
+# `gh stack init --base <trunk> <layers>` instead, to point it at the trunk.
+# Publishing stays the human's step.
 #
 # Sets PJ_RUN_ISSUES=1 too, a separate marker meaning "an unattended loop run":
 # the guard hook refuses to publish a stack (gh stack submit, push, sync,
@@ -454,6 +459,16 @@ if [ -n "$first_issue" ] && [ -n "$(pj_issues_branch "$first_issue")" ]; then
 	# Checked now, not when the stack is done: the run ends by finalizing it.
 	[ -n "$(pj_issues_doc_header "$plan_file" "Test plan")" ] ||
 		fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize when the stack is done."
+	# A layer git can't create would otherwise stop the run mid-way, inside
+	# a gh call, after earlier layers were already built.
+	for open_issue in $(pj_issues_scan "$PJ_ISSUES_DIR"); do
+		open_branch="$(pj_issues_branch "$open_issue")"
+		[ -n "$open_branch" ] || continue
+		git show-ref --verify --quiet "refs/heads/$open_branch" && continue
+		if blocker="$(pj_branch_blocker "$open_branch")"; then
+			fail "layer branch '$open_branch' can't be created while a branch named '$blocker' exists -- git stores branches as paths. Change the branch prefix in $plan_ref and the '## Branch' of each issue to one that isn't '$blocker/'."
+		fi
+	done
 	say "stack mode: one gh stack branch per layer of $plan_ref, on $stack_trunk"
 fi
 
@@ -634,9 +649,15 @@ run_gh() {
 
 # prepare_layer BRANCH -- puts the working tree on BRANCH, the gh stack layer
 # the next issue is built on. A branch the stack already has (a resumed run)
-# is checked out; otherwise a new stack starts on the plan's trunk, or the
-# branch is added on top of the existing one -- the only place gh-stack
+# is checked out; otherwise a new stack starts on the checked-out branch, or
+# the branch is added on top of the existing one -- the only place gh-stack
 # v0.3.0 allows an add.
+#
+# A new stack is built on whatever branch is checked out, usually the plan's
+# trunk. In a sandbox worktree that's the worktree's own branch, and checking
+# out the trunk there isn't possible: git won't check out a branch that
+# another worktree has. The plan's trunk stays where the stack is published,
+# and the handoff says how to point it there.
 prepare_layer() {
 	layer_branch="$1"
 
@@ -655,13 +676,23 @@ prepare_layer() {
 		return 0
 	fi
 
-	current_branch="$(git symbolic-ref --quiet --short HEAD || echo "a detached HEAD")"
-	if [ "$current_branch" != "$stack_trunk" ]; then
-		log "stopped: a new stack needs $stack_trunk checked out, not $current_branch"
-		fail "a stacked run starts on the plan's trunk, '$stack_trunk', or resumes from a branch of its stack, and '$current_branch' is neither -- check out '$stack_trunk' and run again."
+	if ! new_base="$(git symbolic-ref --quiet --short HEAD)"; then
+		log "stopped: a new stack needs a branch checked out, and HEAD is detached"
+		fail "a new stack is built on the checked-out branch, and HEAD is detached -- check out '$stack_trunk', or the branch to build on, and run again."
 	fi
-	say_phase git "starting the stack: $layer_branch on $stack_trunk"
-	run_gh stack init --base "$stack_trunk" "$layer_branch"
+	if [ "$new_base" = "$stack_trunk" ]; then
+		say_phase git "starting the stack: $layer_branch on $stack_trunk"
+	else
+		say_phase git "starting the stack: $layer_branch on $new_base, the checked-out branch (the plan's trunk, $stack_trunk, is where it gets published)"
+	fi
+	run_gh stack init --base "$new_base" "$layer_branch"
+}
+
+# stack_base -- the branch the stack is built on, as gh-stack recorded it:
+# the plan's trunk, or the branch that was checked out when the stack began.
+# Falls back to the plan's trunk if gh-stack can't say.
+stack_base() {
+	gh stack view --json </dev/null 2>/dev/null | pj_stack_trunk 2>/dev/null || printf '%s\n' "$stack_trunk"
 }
 
 # require_one_commit WHAT NOUN -- exactly one new commit since $commit_before,
@@ -938,11 +969,12 @@ verify_stack() {
 # top layer; sets $lens_verdict.
 run_stack_review() {
 	top_branch="$(git symbolic-ref --quiet --short HEAD || git rev-parse --short HEAD)"
+	review_base="$(stack_base)"
 
-	say_phase stak "reviewing the whole stack, $stack_trunk...$top_branch"
+	say_phase stak "reviewing the whole stack, $review_base...$top_branch"
 	rm -f "$stack_file"
 	run_claude "Use the pj-review-stack skill to review the whole stack built from
-$plan_ref: every layer from $stack_trunk up to $top_branch, which is checked out.
+$plan_ref: every layer from $review_base up to $top_branch, which is checked out.
 
 Write your verdict to $stack_file. Review only: do not change any code, do not
 commit, and do not publish the stack." "$run_dir/stack-review.log" stak || {
@@ -1155,9 +1187,20 @@ print_handoff() {
 	echo "pj-stack-verify: every layer passes '$test_cmd'"
 	echo "Test plan: $test_plan_ref -- work through ${test_plan_ids:-its manual cases} by hand"
 	echo
+	handoff_base="$(stack_base)"
+	if [ "$handoff_base" != "$stack_trunk" ]; then
+		echo "The stack was built on $handoff_base, not the plan's trunk, $stack_trunk. To publish"
+		echo "it against $stack_trunk, record it there before submitting:"
+		echo "  gh stack init --base $stack_trunk $(printf '%s ' $handoff_layers | sed 's/ $//')"
+		if ahead="$(git rev-list --count "$stack_trunk..$handoff_base" 2>/dev/null)" && [ "$ahead" -gt 0 ]; then
+			echo "$handoff_base has $ahead commit(s) that $stack_trunk doesn't; layer 1's pull request"
+			echo "will carry them unless $handoff_base lands on $stack_trunk first."
+		fi
+	fi
+	echo
 	echo "Then publish, from the host:"
 	echo "  gh stack submit    # you choose each pull request's title, description and draft state there"
-	if [ -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ]; then
+	if [ "$handoff_base" = "$stack_trunk" ] && [ -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ]; then
 		echo
 		echo "Only the branches travel back to the host, not gh-stack's own record of"
 		echo "the stack. If 'gh stack view' there doesn't show it, recreate it first:"

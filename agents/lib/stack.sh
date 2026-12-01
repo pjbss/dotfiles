@@ -17,6 +17,32 @@ for branch in json.load(sys.stdin)["branches"]:
 '
 }
 
+# pj_stack_trunk -- reads `gh stack view --json` on stdin and prints the
+# branch the stack is built on: its bottom layer's base. Fails on input that
+# isn't that JSON.
+pj_stack_trunk() {
+	python3 -c '
+import json, sys
+print(json.load(sys.stdin)["trunk"])
+'
+}
+
+# pj_branch_blocker BRANCH -- prints the existing branch that stops BRANCH
+# from being created, and succeeds, when one of BRANCH's parent paths is
+# itself a branch: git stores refs as paths, so while `wtools-988` exists,
+# `wtools-988/01-x` can't. Fails when nothing is in the way.
+pj_branch_blocker() {
+	blocker_path="$1"
+	while [ "${blocker_path%/*}" != "$blocker_path" ]; do
+		blocker_path="${blocker_path%/*}"
+		if git show-ref --verify --quiet "refs/heads/$blocker_path"; then
+			printf '%s\n' "$blocker_path"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # pj_stack__findings MODE FILE [BRANCH] -- walks the `## Findings` section of a
 # pj-review-stack verdict file. A finding starts at a numbered bold label
 # (`1. **[blocking] label** — ...`) and runs until the next one or the next

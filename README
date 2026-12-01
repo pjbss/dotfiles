@@ -229,11 +229,15 @@ untouched, and the queue and the history can't disagree about what is done.
 
 When the issues came from a plan, they carry a `## Branch`, and the loop runs in
 stack mode: each issue is built on its own `gh stack` branch, one layer per
-issue in plan order, still one commit each. Start on the plan's trunk: the
-first layer is created with `gh stack init --base <trunk>`, each later one with
-`gh stack top` and `gh stack add`. It refuses to start when the plan isn't
-approved or the gh-stack extension isn't available (sandboxes have it), and a
-fresh stack off the trunk is refused too, naming both branches. A stopped run
+issue in plan order, still one commit each. The stack is built on the branch
+you start on -- the plan's trunk, or the branch a sandbox worktree already has:
+the first layer is created with `gh stack init --base <branch>`, each later one
+with `gh stack top` and `gh stack add`. Built on any other branch, the handoff
+gives the `gh stack init --base <trunk>` that points the stack at the trunk
+before you publish. It refuses to start when the plan isn't approved, the gh-stack
+extension isn't available (sandboxes have it), HEAD is detached, or a layer's
+branch would sit under an existing branch (`wtools-988/01-x` can't exist beside
+`wtools-988`; change the plan's branch prefix). A stopped run
 picks up where it left off: a layer whose branch the stack already has is
 checked out, never created twice. Nothing is published -- `gh stack submit` and
 friends are yours to run from the host once you've read the layers, after
@@ -512,9 +516,9 @@ the working tree rather than refused.
 Stack mode keeps all of that and adds one step in front of each issue. An
 issue with a `## Branch` (one cut from a plan by `pj-plan-issues`) is built on
 its own branch: the loop checks it out if the stack already has it, starts the
-stack with `gh stack init --base <trunk>` for the first layer, or runs
-`gh stack top` and `gh stack add` for the next. The one-commit check counts
-from that branch's tip, so it holds per layer. Every `gh` call reads
+stack on the checked-out branch with `gh stack init --base <branch>` for the
+first layer, or runs `gh stack top` and `gh stack add` for the next. The
+one-commit check counts from that branch's tip, so it holds per layer. Every `gh` call reads
 `/dev/null`, since gh-stack prompts when it thinks it can, and any failing one
 stops the run with the command and its output. The plan's approval and the
 extension are checked before anything runs, so a run that can't build its

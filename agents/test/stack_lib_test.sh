@@ -25,6 +25,21 @@ json='{"trunk": "main", "currentBranch": "w/02", "branches": [{"name": "w/01"}, 
 assert_eq "w/01 w/02 w/03" "$(printf '%s' "$json" | pj_stack_layers | tr '\n' ' ' | sed 's/ $//')" \
 	"pj_stack_layers lists branches bottom first"
 assert_not_ok "pj_stack_layers fails on input that isn't the JSON" sh -c '. "$1"; echo nope | pj_stack_layers' _ "$DOTFILES_HOME/agents/lib/stack.sh"
+assert_eq "main" "$(printf '%s' "$json" | pj_stack_trunk)" "pj_stack_trunk prints the branch the stack is built on"
+assert_not_ok "pj_stack_trunk fails on input that isn't the JSON" sh -c '. "$1"; echo nope | pj_stack_trunk' _ "$DOTFILES_HOME/agents/lib/stack.sh"
+
+# --- a branch in the way of a layer ---
+
+repo="$fixture_root/repo"
+git init -q "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+git -C "$repo" branch wtools-988
+git -C "$repo" branch team/ab-12
+blocker() { (cd "$repo" && pj_branch_blocker "$1"); }
+assert_eq "wtools-988" "$(blocker wtools-988/01-x)" "pj_branch_blocker names a branch that is the layer's parent path"
+assert_eq "team/ab-12" "$(blocker team/ab-12/stack/01-x)" "including one several levels up"
+assert_not_ok "nothing is in the way of a sibling prefix" blocker wtools-988-stack/01-x
+assert_not_ok "or of a branch with no slash" blocker wtools-988-01
 
 # --- blocking findings by layer ---
 

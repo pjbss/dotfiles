@@ -1144,15 +1144,47 @@ assert_exit_code 1 "$rc" "a stacked issue whose plan is a draft is refused"
 assert_contains "$out" "isn't approved" "the refusal says the plan needs approving"
 assert_not_ok "no claude invocation happened before the draft-plan refusal" test -s "$env_log"
 
+project="$(make_stacked_repo stack-detached)"
+git -C "$project" checkout -q --detach
+env_log="$fixture_root/stack-detached-env.log"
+STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" run_loop "$project"
+assert_exit_code 1 "$rc" "a fresh stacked run on a detached HEAD is refused"
+assert_contains "$out" "detached" "the refusal says HEAD is detached"
+assert_not_ok "no claude invocation happened before the detached-HEAD refusal" test -s "$env_log"
+
+# A layer branch can't be created under a path that is already a branch:
+# git refuses w/01-slice while a branch named `w` exists. Most likely when
+# the stack is built on a worktree branch the plan's prefix was named after.
+project="$(make_stacked_repo stack-prefix-clash)"
+git -C "$project" branch w
+env_log="$fixture_root/stack-prefix-clash-env.log"
+STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" run_loop "$project"
+assert_exit_code 1 "$rc" "a layer branch nested under an existing branch is refused"
+assert_contains "$out" "w/01-slice" "the refusal names the layer branch"
+assert_contains "$out" "'w'" "and the branch in its way"
+assert_contains "$out" "prefix" "and says to change the plan's branch prefix"
+assert_not_ok "no claude invocation happened before the prefix-clash refusal" test -s "$env_log"
+assert_eq "" "$(gh_log "$project" | grep -v -e '--version' || true)" "and no gh stack call was made"
+
+# --- a fresh stack off the plan's trunk: built on the checked-out branch ---
+#
+# A sandbox worktree already has its own branch. The stack is built on it,
+# and the plan's trunk is where it gets published, so the handoff says how
+# to point the stack there.
+
 project="$(make_stacked_repo stack-off-trunk)"
 trunk="$(git -C "$project" branch --show-current)"
 git -C "$project" checkout -q -b elsewhere
-env_log="$fixture_root/stack-off-trunk-env.log"
-STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" run_loop "$project"
-assert_exit_code 1 "$rc" "a fresh stacked run off the plan's trunk is refused"
-assert_contains "$out" "elsewhere" "the refusal names the current branch"
-assert_contains "$out" "$trunk" "and the plan's trunk"
-assert_not_ok "no claude invocation happened before the off-trunk refusal" test -s "$env_log"
+STUB_GH_DIR="$STUBS" run_loop "$project"
+assert_exit_code 0 "$rc" "a fresh stacked run off the plan's trunk runs to completion"
+calls="$(gh_log "$project")"
+assert_contains "$calls" "stack init --base elsewhere w/01-slice" "layer 1 is created on the checked-out branch"
+assert_eq "1" "$(commits_between "$project" elsewhere w/01-slice)" "layer 1 gets exactly one commit on top of it"
+assert_contains "$out" "reviewing the whole stack, elsewhere...w/02-slice" "the stack review covers only the layers, from the branch they were built on"
+handoff="$(printf '%s\n' "$out" | sed -n '/the stack is built/,$p')"
+assert_contains "$handoff" "built on elsewhere" "the handoff says what the stack was built on"
+assert_contains "$handoff" "gh stack init --base $trunk w/01-slice w/02-slice" "and how to point it at the plan's trunk"
+assert_not_contains "$handoff" "gh stack init w/01-slice" "instead of the sandbox's plain re-init line"
 
 no_gh="$fixture_root/no-gh-stack"
 mkdir -p "$no_gh"
