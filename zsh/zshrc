@@ -41,3 +41,4 @@ done
 for config_file ($DOTFILES_HOME/local/zsh/*.zsh(N)) do
 	source $config_file
 done
+export PATH="$HOME/.local/bin:$PATH"
