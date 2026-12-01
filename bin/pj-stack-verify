@@ -25,6 +25,10 @@
 # tail of its output, and always checks the branch it started on back out,
 # whether it passed or not. Exits 0 when every layer passes, 1 otherwise.
 
+# One brace group ending in `exit`, so sh parses the whole script before
+# running it and a host edit mid-run cannot land it at a stale offset (see
+# pj-run-issues).
+{
 set -eu
 
 SOURCE="$0"
@@ -119,3 +123,5 @@ for layer in $layers; do
 done
 
 echo "all $total layer(s) pass '$test_cmd'"
+exit
+}

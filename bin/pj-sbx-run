@@ -31,6 +31,10 @@
 # bin/ is already on the guest's PATH via the read-only dotfiles mount, so
 # there is nothing to install.
 
+# One brace group ending in `exit`, so sh parses the whole script before
+# running it and a host edit mid-run cannot land it at a stale offset (see
+# pj-run-issues).
+{
 set -eu
 
 SOURCE="$0"
@@ -128,3 +132,5 @@ printf "\n%spj-sbx-run:%s loop exited %s -- re-checking git directory integrity\
 verify "the sandbox wrote to the host's git directory during this run (see above). Do not run any git command in this repo on the host until you have looked."
 
 exit "$loop_status"
+exit
+}

@@ -171,6 +171,12 @@
 # it means "arm the Stop hook", and one variable meaning two things is how one
 # of them gets switched off by accident.
 
+# The whole script is one brace group ending in `exit`, so sh parses all of it
+# before running any of it. A run lasts hours and reads this file through the
+# sandbox's live mount of the host checkout; without the group, sh reads it a
+# command at a time and an edit on the host mid-run lands it at a stale byte
+# offset in the new file -- a bogus "Syntax error" after hours of work.
+{
 set -eu
 
 SOURCE="$0"
@@ -1247,3 +1253,5 @@ say "review the branch one commit at a time: git log --oneline $(git rev-parse -
 if [ -f issues/manual-tests.md ]; then
 	say "then work through the checks no test can make: issues/manual-tests.md"
 fi
+exit
+}

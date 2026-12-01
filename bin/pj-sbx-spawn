@@ -107,6 +107,10 @@
 # non-zero exit aborts pj-sbx-spawn immediately, leaving the
 # branch/worktree/VM already created in place (no rollback).
 
+# One brace group ending in `exit`, so sh parses the whole script before
+# running it and a host edit mid-run cannot land it at a stale offset (see
+# pj-run-issues).
+{
 set -eu
 
 SOURCE="$0"
@@ -614,3 +618,5 @@ if [ -n "$workspace_path" ]; then
 	echo "pj-sbx-spawn: VS Code workspace file written to $workspace_path"
 fi
 echo "pj-sbx-spawn: to read Jira/Confluence tickets from inside the VM, run 'ssh -t $instance_name claude mcp login atlassian --no-browser', open the printed URL here, and paste the redirect URL back at the prompt (one-time per VM spawn -- this auth can't be forwarded like the gh/Claude tokens)"
+exit
+}
