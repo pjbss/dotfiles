@@ -19,7 +19,8 @@
 #   Everywhere, including the host:
 #     - running install.sh without overriding $HOME (it symlinks into the home
 #       directory; it must only ever be exercised against a scratch one)
-#     - rm -rf against $HOME or /
+#     - a recursive rm (-r/-R/--recursive, with or without -f) against $HOME,
+#       ~ or /
 #
 #   Inside a sandbox, and on the host during a pj-run-issues run
 #   (PJ_RUN_ISSUES=1):
@@ -357,7 +358,9 @@ def is_root_or_home(target):
 
 
 def check_rm(args):
-    recursive = force = False
+    # Any recursive delete counts, with or without -f: `rm -r ~` prompts only
+    # on write-protected files, so it still empties the home directory.
+    recursive = False
     targets = []
     options_done = False
     for word in args:
@@ -365,13 +368,11 @@ def check_rm(args):
             options_done = True
         elif not options_done and word.startswith("--"):
             recursive |= word == "--recursive"
-            force |= word == "--force"
         elif not options_done and word.startswith("-") and len(word) > 1:
             recursive |= "r" in word or "R" in word
-            force |= "f" in word
         else:
             targets.append(word)
-    if recursive and force and any(is_root_or_home(t) for t in targets):
+    if recursive and any(is_root_or_home(t) for t in targets):
         deny(RM_MSG)
 
 

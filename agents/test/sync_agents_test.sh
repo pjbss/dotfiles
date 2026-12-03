@@ -223,22 +223,27 @@ printf -- '---\nname: c-subagent\ndescription: x\ntools: Read\n---\n\nBody.\n' \
 
 run_sync
 assert_exit_code 0 "$rc" "a sync over hand-written namesakes succeeds"
-assert_eq "1" "$(count_backups "$fake_home/.claude/skills" gamma)" "a hand-written Claude skill is backed up exactly once"
-assert_eq "1" "$(count_backups "$fake_home/.copilot/skills" gamma)" "a hand-written Copilot skill is backed up exactly once"
+assert_eq "1" "$(count_backups "$fake_home/.claude/skills-backup" gamma)" "a hand-written Claude skill is backed up exactly once"
+assert_eq "1" "$(count_backups "$fake_home/.copilot/skills-backup" gamma)" "a hand-written Copilot skill is backed up exactly once"
+assert_eq "0" "$(count_backups "$fake_home/.claude/skills" gamma)" \
+	"the Claude skill backup is moved out of skills/, so it can't load as a duplicate skill"
+assert_eq "0" "$(count_backups "$fake_home/.copilot/skills" gamma)" \
+	"the Copilot skill backup is moved out of skills/, so it can't load as a duplicate skill"
 assert_eq "1" "$(count_backups "$fake_home/.claude/agents" c-subagent.md)" "a hand-written subagent is backed up"
-assert_contains "$(cat "$fake_home/.claude/skills"/gamma.dotfiles-backup.*/SKILL.md)" "hand-written claude gamma" \
+assert_contains "$(cat "$fake_home/.claude/skills-backup"/gamma.dotfiles-backup.*/SKILL.md)" "hand-written claude gamma" \
 	"the Claude skill backup holds the hand-written content"
-assert_contains "$(cat "$fake_home/.copilot/skills"/gamma.dotfiles-backup.*/SKILL.md)" "hand-written copilot gamma" \
+assert_contains "$(cat "$fake_home/.copilot/skills-backup"/gamma.dotfiles-backup.*/SKILL.md)" "hand-written copilot gamma" \
 	"the Copilot skill backup holds the hand-written content"
 assert_contains "$(cat "$fake_home/.claude/agents"/c-subagent.md.dotfiles-backup.*)" "hand-written subagent" \
 	"the subagent backup holds the hand-written content"
 assert_contains "$(cat "$fake_home/.claude/skills/gamma/SKILL.md")" "name: gamma" "the repo's skill takes the name's place"
 assert_contains "$(cat "$fake_home/.claude/agents/c-subagent.md")" "name: c-subagent" "the repo's subagent takes the name's place"
-assert_contains "$out" "backed up $fake_home/.claude/skills/gamma" "the skill backup is reported"
+assert_contains "$out" "backed up $fake_home/.claude/skills/gamma -> $fake_home/.claude/skills-backup/gamma.dotfiles-backup." \
+	"the skill backup is reported with where it went"
 assert_contains "$out" "backed up $fake_home/.claude/agents/c-subagent.md" "the subagent backup is reported"
 
 run_sync
-assert_eq "1" "$(count_backups "$fake_home/.claude/skills" gamma)" "a re-run does not back up the repo's own render"
+assert_eq "1" "$(count_backups "$fake_home/.claude/skills-backup" gamma)" "a re-run does not back up the repo's own render"
 assert_eq "1" "$(count_backups "$fake_home/.claude/agents" c-subagent.md)" "a re-run does not back up the repo's own subagent"
 assert_not_contains "$out" "backed up" "a re-run backs nothing up"
 

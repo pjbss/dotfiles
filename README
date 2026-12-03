@@ -727,9 +727,9 @@ name: one that is empty, contains `/` or starts with `.` is refused, so a cloned
 repo's `.pj/sandbox-template` can't point spawn at a directory outside the
 templates directories.
 
-Agents never publish a stack either. The Claude Code guard hook refuses
-`gh stack submit`, `push`, `sync`, `merge`, `link` and `unstack` (or its
-alias `delete`) inside a
+Agents never publish a stack or a pull request either. The Claude Code guard
+hook refuses `gh stack submit`, `push`, `sync`, `merge`, `link` and `unstack`
+(or its alias `delete`), and `gh pr create` and `gh pr merge`, inside a
 sandbox, and on the host too whenever `PJ_RUN_ISSUES=1` is set -- which
 `pj-run-issues` exports to every agent it starts. Local stack work (`init`,
 `add`, `top`, `checkout`, `view`, `rebase`) stays allowed. Publishing is your

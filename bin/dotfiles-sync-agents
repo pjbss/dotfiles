@@ -56,7 +56,11 @@
 # hand-authored skill sitting alongside these is safe. One that shares its name
 # with something this repo renders is moved aside to a timestamped
 # `.dotfiles-backup.<time>` copy (install.sh's install_link convention) before
-# the repo's version takes its place.
+# the repo's version takes its place. Skill backups go to a sibling
+# `skills-backup/` directory rather than staying in `skills/`: a backed-up skill
+# directory still holds a SKILL.md, so leaving it in place would load it as a
+# duplicate skill. Subagent, workflow and hook backups stay beside the original,
+# since the changed extension already stops them loading.
 
 SOURCE="${(%):-%x}"
 while [ -h "$SOURCE" ]; do SOURCE="$(readlink "$SOURCE")"; done
@@ -66,7 +70,9 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 SKILLS_SRC_DIR="$DOTFILES_HOME/agents/skills"
 LOCAL_SKILLS_SRC_DIR="$DOTFILES_HOME/local/skills"
 CLAUDE_SKILLS_DST_DIR="$HOME/.claude/skills"
+CLAUDE_SKILLS_BACKUP_DIR="$HOME/.claude/skills-backup"
 COPILOT_SKILLS_DST_DIR="${COPILOT_HOME:-$HOME/.copilot}/skills"
+COPILOT_SKILLS_BACKUP_DIR="${COPILOT_HOME:-$HOME/.copilot}/skills-backup"
 
 SUBAGENTS_SRC_DIR="$DOTFILES_HOME/agents/claude-only/subagents"
 CLAUDE_AGENTS_DST_DIR="$HOME/.claude/agents"
@@ -90,16 +96,17 @@ MANIFEST_NAME=".dotfiles-managed"
 # on its second pass.
 typeset -A rendered_this_run
 
-# backup_unmanaged DST_DIR NAME
+# backup_unmanaged DST_DIR NAME [BACKUP_DIR]
 #
 # Moves DST_DIR/NAME aside to a timestamped backup if it exists but this
 # script didn't put it there -- it is neither listed in DST_DIR's manifest nor
 # already rendered this run. That is a hand-written skill or subagent that
 # happens to share a name with one from this repo, and it is about to be
-# overwritten.
+# overwritten. The backup lands in BACKUP_DIR (default: DST_DIR itself).
 backup_unmanaged() {
 	dst_dir="$1"
 	name="$2"
+	backup_dir="${3:-$1}"
 	target="$dst_dir/$name"
 
 	[ -e "$target" ] || [ -L "$target" ] || return 0
@@ -108,7 +115,8 @@ backup_unmanaged() {
 		return 0
 	fi
 
-	backup="$target.dotfiles-backup.$(date +%Y%m%d%H%M%S)"
+	mkdir -p "$backup_dir"
+	backup="$backup_dir/$name.dotfiles-backup.$(date +%Y%m%d%H%M%S)"
 	mv "$target" "$backup"
 	echo "dotfiles-sync-agents: backed up $target -> $backup (not written by this repo)"
 }
@@ -156,7 +164,7 @@ sync_claude_skill() {
 	dst="$CLAUDE_SKILLS_DST_DIR/$skill_name"
 
 	mkdir -p "$CLAUDE_SKILLS_DST_DIR"
-	backup_unmanaged "$CLAUDE_SKILLS_DST_DIR" "$skill_name"
+	backup_unmanaged "$CLAUDE_SKILLS_DST_DIR" "$skill_name" "$CLAUDE_SKILLS_BACKUP_DIR"
 	rm -rf "$dst"
 	mkdir -p "$dst"
 	cp -R "$skill_dir/." "$dst/"
@@ -170,7 +178,7 @@ sync_copilot_skill() {
 	dst="$COPILOT_SKILLS_DST_DIR/$skill_name"
 
 	mkdir -p "$COPILOT_SKILLS_DST_DIR"
-	backup_unmanaged "$COPILOT_SKILLS_DST_DIR" "$skill_name"
+	backup_unmanaged "$COPILOT_SKILLS_DST_DIR" "$skill_name" "$COPILOT_SKILLS_BACKUP_DIR"
 	rm -rf "$dst"
 	mkdir -p "$dst"
 	cp -R "$skill_dir/." "$dst/"

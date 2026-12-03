@@ -1,5 +1,7 @@
 # Egress enforcement spike: vz
 
+> The commands and paths below (`pj-sandbox/test/live/...`, `issues/prd-pj-sandbox.md`) refer to the tree at tag `pj-sandbox-frozen-2026-10`; run `git checkout pj-sandbox-frozen-2026-10` to use them.
+
 Can a pj-sandbox guest still have its egress enforced when the host won't
 run QEMU or socket_vmnet (issue 028)? It's the same question as
 `spike-egress.md`, asked again because that spike's answer can no longer

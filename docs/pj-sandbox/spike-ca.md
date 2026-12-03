@@ -1,5 +1,7 @@
 # CA and pinning spike
 
+> The commands and paths below (`pj-sandbox/test/live/...`, `issues/prd-pj-sandbox.md`) refer to the tree at tag `pj-sandbox-frozen-2026-10`; run `git checkout pj-sandbox-frozen-2026-10` to use them.
+
 Whether each agent works through the credential-brokering proxy. That means
 two things: it trusts the proxy's CA, and it accepts a placeholder token that
 the proxy swaps for the real one (issues/prd-pj-sandbox.md, "CA and pinning

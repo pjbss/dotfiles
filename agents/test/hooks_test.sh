@@ -129,6 +129,7 @@ for allowed in \
 	"rm -rf \$HOME/.cache/foo" \
 	"rm -rf /tmp/build" \
 	"rm -r ~/notes.tmp" \
+	"rm -r ~/tmp/x" \
 	"echo 'rm -rf ~' > notes.txt" \
 	"git commit -m 'stop running ./install.sh by hand'" \
 	"HOME=/tmp/scratch sh install.sh" \
@@ -147,6 +148,11 @@ for denied in \
 	"rm -r -f ~" \
 	"rm -Rf ~" \
 	"rm --recursive --force ~" \
+	"rm -r ~" \
+	"rm -R \"\$HOME\"" \
+	"rm -r ~/" \
+	"rm -rv /" \
+	"rm --recursive \${HOME}/" \
 	"rm -rf \${HOME}" \
 	"rm -rf \"\$HOME/\"" \
 	"rm -rf \"\$HOME\"" \

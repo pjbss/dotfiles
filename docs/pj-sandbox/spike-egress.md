@@ -1,5 +1,7 @@
 # Egress enforcement spike
 
+> The commands and paths below (`pj-sandbox/test/live/...`, `issues/prd-pj-sandbox.md`) refer to the tree at tag `pj-sandbox-frozen-2026-10`; run `git checkout pj-sandbox-frozen-2026-10` to use them.
+
 Which mechanism keeps a pj-sandbox guest's only network route ending at the
 host proxy, enforced from outside the guest (issues/prd-pj-sandbox.md,
 "Egress enforcement point"; issue 009). The guest has root, so anything it
