@@ -7,6 +7,8 @@
 #   gh --version | gh stack --version
 #   gh stack init [--base B] BRANCH     create the first layer on B (default:
 #                                       the current branch) and check it out
+#   gh stack init [--base B] BRANCH...  adopt existing branches, bottom first,
+#                                       and check out the top one
 #   gh stack add BRANCH                 add a layer on top; refused (exit 5,
 #                                       the real message) unless on the top
 #   gh stack top | checkout BRANCH      switch layers
@@ -15,15 +17,19 @@
 #   gh stack rebase --upstack --no-trunk
 #                                       rebase every layer above the current
 #                                       one onto the layer below it
+#   gh stack unstack --local            forget the stack (local tracking only)
+#   gh stack submit                     succeed, changing nothing: publishing
+#                                       is only ever logged
 #
 # Anything else exits 1 rather than pretending to succeed. State lives in the
-# repository's git dir (stub-gh-stack: a `trunk NAME` line, then one
+# repository's common git dir, as the real extension's does, so every linked
+# worktree sees the same stack (stub-gh-stack: a `trunk NAME` line, then one
 # `BRANCH BASE` line per layer, bottom first, BASE being the commit the layer
 # was last based on), and every call is appended to stub-gh.log beside it.
 
 set -eu
 
-git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || {
+git_dir="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd)" || {
 	echo "stub gh: not in a git repository" >&2
 	exit 1
 }
@@ -90,9 +96,26 @@ case "$sub" in
 		fi
 		branch="${1:?init needs a branch name}"
 		[ ! -f "$state" ] || die 1 "✗ a stack already exists in this repository"
-		git checkout -q -b "$branch" "$base"
-		printf 'trunk %s\n%s %s\n' "$base" "$branch" "$(git rev-parse "$base")" > "$state"
-		echo "✓ Created and checked out branch \"$branch\""
+		if [ $# -eq 1 ] && ! git show-ref --verify --quiet "refs/heads/$branch"; then
+			git checkout -q -b "$branch" "$base"
+			printf 'trunk %s\n%s %s\n' "$base" "$branch" "$(git rev-parse "$base")" > "$state"
+			echo "✓ Created and checked out branch \"$branch\""
+			exit 0
+		fi
+		# Adopting existing branches, bottom first, each based where it
+		# forks from the one below; ends on the top one, as the real one does.
+		printf 'trunk %s\n' "$base" > "$state"
+		below="$base"
+		for branch in "$@"; do
+			git show-ref --verify --quiet "refs/heads/$branch" || {
+				rm -f "$state"
+				die 1 "✗ branch \"$branch\" doesn't exist"
+			}
+			printf '%s %s\n' "$branch" "$(git merge-base "$below" "$branch")" >> "$state"
+			below="$branch"
+		done
+		git checkout -q "$branch"
+		echo "✓ Adopted $# branches"
 		;;
 
 	add)
@@ -163,6 +186,18 @@ case "$sub" in
 		done
 		git checkout -q "$start"
 		echo "✓ Rebased the branches above $start"
+		;;
+
+	unstack)
+		require_stack
+		[ "${1:-}" = "--local" ] || die 1 "stub gh: only 'stack unstack --local' is modelled"
+		rm -f "$state"
+		echo "✓ Stack removed from local tracking"
+		;;
+
+	submit)
+		require_stack
+		echo "✓ Submitted (stub)"
 		;;
 
 	*)

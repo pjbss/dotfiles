@@ -1,0 +1,244 @@
+#!/bin/sh
+# pj-sbx-publish
+#
+# Publishes a sandbox task's work from the host: checks the sandbox's
+# integrity, points its gh stack at the right trunk, hands you `gh stack
+# submit`, then offers to tear the sandbox down. The host-side end of the
+# workflow, after the issue loop's handoff.
+#
+# Usage: pj-sbx-publish <task-name> [--trunk BRANCH] [--yes] [--teardown] [--help|-h]
+#
+#   --trunk BRANCH  The branch the stack is published against (default: the
+#                   `Trunk:` of the plan in the worktree's issues/ whose Stack
+#                   table holds the stack's top layer, else the repo's default
+#                   branch, else the trunk the stack already has).
+#   --yes           Submit without asking. Without it, an interactive run asks
+#                   first, and a non-interactive one only prints what it would
+#                   run.
+#   --teardown      Tear the sandbox down after a successful submit without
+#                   asking (pj-sbx-teardown: the VM only; the worktree and
+#                   branches stay).
+#
+# In order:
+#
+# 1. pj-sbx-verify. A sandbox that wrote to the host's git directory is
+#    refused before any git or gh command runs against it -- the files it
+#    covers are exactly the ones that make the host execute code.
+# 2. In the task's worktree, reads the stack with `gh stack view --json`.
+#    gh-stack keeps its record in the repository's common git directory, which
+#    the sandbox mounts read-write, so the stack the loop built in the VM is
+#    already visible here. A worktree with no stack is an unstacked task: this
+#    offers `git push -u origin <branch>` instead.
+# 3. If the stack's trunk isn't the trunk to publish against -- it was built
+#    on a worktree branch with commits of its own -- re-points it:
+#    `gh stack unstack --local` (gh-stack won't adopt branches already in a
+#    stack; local tracking only, GitHub is untouched) then
+#    `gh stack init --base <trunk> <layers>`. Warns when the old base has
+#    commits the trunk doesn't, since layer 1's pull request will carry them.
+# 4. `gh stack submit`, interactively: you choose each pull request's title,
+#    description and draft state there.
+# 5. pj-sbx-teardown, if you say so (or --teardown).
+#
+# Run from inside the repository (any of its worktrees), like the other
+# pj-sbx-* commands. Pushing needs the host's credentials -- sandboxes have
+# none -- which is why this runs here and not in the VM.
+
+# One brace group ending in `exit`, so sh parses the whole script before
+# running it and a host edit mid-run cannot land it at a stale offset (see
+# pj-run-issues).
+{
+set -eu
+
+SOURCE="$0"
+while [ -h "$SOURCE" ]; do SOURCE="$(readlink "$SOURCE")"; done
+BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
+
+. "$DOTFILES_HOME/sandbox/lib/color.sh"
+. "$DOTFILES_HOME/sandbox/lib/help.sh"
+
+for arg in "$@"; do
+	case "$arg" in
+		--help | -h)
+			sandbox_script_help "$SOURCE"
+			exit 0
+			;;
+	esac
+done
+
+. "$DOTFILES_HOME/sandbox/lib/task.sh"
+. "$DOTFILES_HOME/sandbox/lib/worktree.sh"
+. "$DOTFILES_HOME/agents/lib/issues.sh"
+. "$DOTFILES_HOME/agents/lib/stack.sh"
+
+fail() {
+	printf "%spj-sbx-publish:%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
+	exit 1
+}
+
+say() {
+	printf "%spj-sbx-publish:%s %s\n" "$C_CYAN" "$C_RESET" "$1"
+}
+
+task_name=""
+trunk=""
+assume_yes=""
+teardown=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--trunk)
+			[ $# -ge 2 ] && [ -n "$2" ] || fail "--trunk needs a branch name"
+			trunk="$2"
+			shift 2
+			;;
+		--yes) assume_yes=1; shift ;;
+		--teardown) teardown=1; shift ;;
+		-*) fail "unknown option '$1' -- see 'pj-sbx-publish --help'" ;;
+		*)
+			[ -z "$task_name" ] || fail "one task name only (got '$task_name' and '$1')"
+			task_name="$1"
+			shift
+			;;
+	esac
+done
+
+[ -n "$task_name" ] || {
+	printf '%sUsage:%s pj-sbx-publish <task-name> [--trunk BRANCH] [--yes] [--teardown]\n' "$C_BOLD" "$C_RESET" >&2
+	exit 1
+}
+
+git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
+
+# ask QUESTION -- asks when stdin is a terminal, and is a no when nobody is
+# there to answer.
+ask() {
+	[ -t 0 ] || return 1
+	printf '%s [y/N] ' "$1"
+	read -r ask_answer || return 1
+	case "$ask_answer" in
+		y | Y | yes | YES) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# confirm QUESTION -- yes under --yes, otherwise ask. Only for publishing:
+# --yes never answers the teardown question, which has its own --teardown.
+confirm() {
+	[ -n "$assume_yes" ] && return 0
+	ask "$1"
+}
+
+repo_root="$(git rev-parse --show-toplevel)"
+repo_gitdir="$(sandbox_repo_gitdir "$repo_root")"
+repo_name="$(sandbox_repo_name "$repo_gitdir")"
+instance_name="$(sandbox_instance_name "$task_name")"
+sandbox_root="$(sandbox_root_for "$repo_name")"
+
+# --- 1. integrity, before anything touches the repository ---
+
+"$BIN_DIR/pj-sbx-verify" "$task_name" ||
+	fail "refusing to publish from a sandbox that fails its integrity check (see above). Don't run git in this repo on the host until you've looked."
+
+# --- 2. the stack, read in the task's worktree ---
+
+worktree_record="$sandbox_root/lima-configs/$instance_name.worktree"
+if [ -f "$worktree_record" ]; then
+	worktree_path="$(cat "$worktree_record")"
+else
+	worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
+fi
+[ -d "$worktree_path" ] || fail "no worktree for '$instance_name' at $worktree_path"
+cd "$worktree_path"
+
+if [ -n "$(git status --porcelain)" ]; then
+	printf "%spj-sbx-publish:%s the worktree has uncommitted changes, which won't be published:\n" "$C_YELLOW" "$C_RESET" >&2
+	git status --short | sed 's/^/    /' >&2
+fi
+
+command -v gh >/dev/null 2>&1 || fail "gh isn't installed"
+
+if ! stack_json="$(gh stack view --json </dev/null 2>/dev/null)"; then
+	branch="$(git symbolic-ref --quiet --short HEAD)" || fail "HEAD is detached in $worktree_path -- nothing to publish"
+	say "no gh stack for the branch checked out in $worktree_path -- an unstacked task, on $branch"
+	git log --oneline -n 10 | sed 's/^/    /'
+	if confirm "Push $branch to origin?"; then
+		git push -u origin "$branch"
+	else
+		echo "To publish it:  git -C $worktree_path push -u origin $branch"
+		exit 0
+	fi
+	if [ -n "$teardown" ] || ask "Tear down sandbox '$instance_name' now?"; then
+		cd "$repo_root" && "$BIN_DIR/pj-sbx-teardown" "$task_name"
+	fi
+	exit 0
+fi
+
+layers="$(printf '%s' "$stack_json" | pj_stack_layers)" || fail "couldn't parse 'gh stack view --json'"
+stack_trunk="$(printf '%s' "$stack_json" | pj_stack_trunk)" || fail "couldn't parse 'gh stack view --json'"
+[ -n "$layers" ] || fail "the stack has no layers to publish"
+top_layer="$(printf '%s\n' "$layers" | tail -n 1)"
+
+# --- 3. the trunk to publish against ---
+
+trunk_source="--trunk"
+if [ -z "$trunk" ]; then
+	for plan in issues/plan.md issues/plan-*.md; do
+		[ -f "$plan" ] || continue
+		if pj_issues_section "$plan" "Stack" 2>/dev/null | grep -qF "| $top_layer |"; then
+			trunk="$(pj_issues_doc_header "$plan" Trunk)"
+			trunk_source="$plan"
+			break
+		fi
+	done
+fi
+if [ -z "$trunk" ] && trunk="$(sandbox_default_branch "$repo_root")"; then
+	trunk_source="the repo's default branch"
+fi
+if [ -z "$trunk" ]; then
+	trunk="$stack_trunk"
+	trunk_source="the stack's own trunk"
+fi
+
+if [ "$stack_trunk" != "$trunk" ]; then
+	git show-ref --verify --quiet "refs/heads/$trunk" ||
+		fail "the trunk to publish against, '$trunk' (from $trunk_source), isn't a local branch -- fetch it, or pass --trunk"
+	say "the stack is built on $stack_trunk, not $trunk (from $trunk_source) -- re-pointing it at $trunk"
+	ahead="$(git rev-list --count "$trunk..$stack_trunk")"
+	if [ "$ahead" -gt 0 ]; then
+		printf "%spj-sbx-publish:%s %s has %s commit(s) that %s doesn't; layer 1's pull request will carry them\n" \
+			"$C_YELLOW" "$C_RESET" "$stack_trunk" "$ahead" "$trunk" >&2
+	fi
+	git checkout -q "$top_layer"
+	gh stack unstack --local </dev/null >/dev/null ||
+		fail "'gh stack unstack --local' failed -- the stack is unchanged"
+	# shellcheck disable=SC2086 # $layers is one branch per line: splitting intended.
+	gh stack init --base "$trunk" $layers </dev/null >/dev/null ||
+		fail "'gh stack init --base $trunk' failed after the old record was dropped -- recreate it with: gh stack init --base $trunk $(printf '%s ' $layers)"
+fi
+
+# --- 4. submit ---
+
+echo
+gh stack view </dev/null || true
+echo
+
+layer_count="$(printf '%s\n' "$layers" | grep -c .)"
+if ! confirm "Submit these $layer_count layer(s) to GitHub with 'gh stack submit'?"; then
+	echo "Not submitted. To publish:"
+	echo "  cd $worktree_path && gh stack submit"
+	echo "then:  pj-sbx-teardown $task_name"
+	exit 0
+fi
+
+gh stack submit
+
+# --- 5. teardown ---
+
+if [ -n "$teardown" ] || ask "Tear down sandbox '$instance_name' now?"; then
+	cd "$repo_root"
+	"$BIN_DIR/pj-sbx-teardown" "$task_name"
+else
+	echo "When you're done with the VM:  pj-sbx-teardown $task_name"
+fi
+exit
+}

@@ -401,14 +401,31 @@ review and its file, `pj-stack-verify` passing on every layer, and the test
 plan, finalized from what the reviews recorded, with its `MT-n` cases and
 `EC-n` charters. Work through those by hand: that's the verification no test
 made. Publishing is yours, from the host, with `gh stack submit`, where you
-choose each pull request's title, description and draft state. Inside a
-sandbox the handoff also prints the `gh stack init <layers>` to run on the host
-if `gh stack view` there doesn't show the stack, since only the branches travel
-back, not gh-stack's own record of it.
+choose each pull request's title, description and draft state, or with
+`pj-sbx-publish <task>`, which wraps it (see step 6). Nothing needs recreating
+on the host: gh-stack keeps its record in the repository's shared git
+directory, which the sandbox mounts, so `gh stack view` there already shows the
+stack.
 
-**6. Push, then tear down.**
+**6. Publish, then tear down.** From the host -- sandboxes hold no push
+credentials:
 
-    $ git push -u origin add-csv-export     # from the host: sandboxes hold no push credentials
+    $ pj-sbx-publish add-csv-export
+
+It runs the integrity check first and refuses on a failure. For a stacked run
+it reads the stack the loop built (gh-stack's record lives in the shared git
+directory, so the host already sees it), re-points it at the plan's `Trunk:`
+if it was built on the worktree's own branch (`gh stack unstack --local`, then
+`gh stack init --base <trunk> <layers>`), shows it, and asks before running
+`gh stack submit`, where you write each pull request. An unstacked task gets
+`git push -u origin <branch>` instead. Then it offers teardown. `--yes`
+submits without asking, `--teardown` tears down without asking, and `--trunk`
+overrides the plan. Run non-interactively without `--yes`, it only prints what
+it would run.
+
+Or by hand:
+
+    $ git push -u origin add-csv-export     # unstacked; a stack: gh stack submit
     $ pj-sbx-teardown add-csv-export
 
 Teardown verifies the sandbox didn't write anywhere on the host it shouldn't
@@ -464,6 +481,11 @@ later with everything where you left it.
 - `pj-sbx-ssh <task-name>` -- connects to a running sandbox from a
   terminal, landing in `/workspace` (resolves the same task-name slug
   spawn/teardown use, then hands off to the system `ssh`).
+- `pj-sbx-publish <task-name> [--trunk BRANCH] [--yes] [--teardown]` --
+  host-side end of a task: integrity check, the stack re-pointed at the
+  plan's trunk when it was built on the worktree's own branch, `gh stack
+  submit` (or `git push` for an unstacked task) after asking, then an
+  offered teardown. See step 6.
 - `pj-sbx-verify <task-name>` -- re-checks that the sandbox hasn't written
   anywhere on the host it shouldn't have. See Containment below.
 - `pj-sbx-run <task-name> [--project-dir DIR] [pj-run-issues args...]` --
