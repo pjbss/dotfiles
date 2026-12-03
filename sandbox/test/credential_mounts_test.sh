@@ -1,13 +1,13 @@
 #!/bin/bash
 # credential_mounts_test.sh
 #
-# Tests sandbox_render_lima_config's CREDENTIAL_MOUNTS argument -- what
-# pj-sbx-spawn's `--no-creds` passes when a VM is going to run an unattended
-# coding agent.
+# Tests sandbox_render_lima_config's CREDENTIAL_MOUNTS argument: "yes" is
+# what pj-sbx-spawn's `--with-creds` passes, and anything else, including
+# omitting it, drops the credential mounts.
 #
-# The point of the flag is that a credential never forwarded can't be
-# exfiltrated by a prompt injection sitting in the repo the agent was pointed
-# at, so these assert both halves: the gh/AWS mounts are gone, and everything
+# A credential never forwarded can't be exfiltrated by a prompt injection
+# sitting in the repo the agent was pointed at, so these assert both halves of
+# the credential-free config: the gh/AWS mounts are gone, and everything
 # the sandbox genuinely needs (the worktree, the dotfiles repo, and above all
 # the git directory mount, without which no git command inside /workspace
 # works at all) is still there.
@@ -28,10 +28,13 @@ with_creds="$(sandbox_render_lima_config "$template" 60022 /wt my-profile /df /g
 without_creds="$(sandbox_render_lima_config "$template" 60022 /wt my-profile /df /gd "" "" "" "" no)"
 defaulted="$(sandbox_render_lima_config "$template" 60022 /wt my-profile /df /gd)"
 
-# --- the default is unchanged: omitting the argument keeps credentials ---
+# --- the default withholds credentials: omitting the argument drops them ---
 
-assert_contains "$defaulted" 'location: "~/.config/gh"' "omitting CREDENTIAL_MOUNTS keeps the gh mount (existing callers are unaffected)"
-assert_contains "$defaulted" 'location: "~/.aws"' "omitting CREDENTIAL_MOUNTS keeps the AWS mount"
+assert_not_contains "$defaulted" 'location: "~/.config/gh"' "omitting CREDENTIAL_MOUNTS drops the gh mount"
+assert_not_contains "$defaulted" 'location: "~/.aws"' "omitting CREDENTIAL_MOUNTS drops the AWS mount"
+assert_eq "$without_creds" "$defaulted" "omitting CREDENTIAL_MOUNTS renders the same config as CREDENTIAL_MOUNTS=no"
+assert_not_contains "$(sandbox_render_lima_config "$template" 60022 /wt "" /df /gd "" "" "" "" 1)" 'location: "~/.config/gh"' \
+	"only CREDENTIAL_MOUNTS=yes keeps credentials; any other value drops them"
 
 assert_contains "$with_creds" 'location: "~/.config/gh"' "CREDENTIAL_MOUNTS=yes keeps the gh mount"
 assert_contains "$with_creds" 'location: "~/.aws"' "CREDENTIAL_MOUNTS=yes keeps the AWS mount"

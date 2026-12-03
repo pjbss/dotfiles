@@ -4,15 +4,12 @@
 # Tests how pj-sbx-spawn hands the host's forwarded credentials to the guest
 # bootstrap script.
 #
-# These exist because of a real bug: the tokens used to travel as positional
-# arguments (`ssh host sh -s -- "$gh_token" "$claude_token"`), and ssh does not
-# preserve argument boundaries -- it joins its command argv into one string for
+# The tokens can't travel as positional arguments (`ssh host sh -s --
+# "$gh_token" "$claude_token"`): ssh joins its command argv into one string for
 # the remote login shell to re-split, so an empty argument vanishes and every
-# later one shifts down a slot. Under `--no-creds`, which deliberately leaves
-# the gh token empty and is the documented setup for an unattended agent, the
-# guest therefore received the *Claude* token as $1: it exported an Anthropic
-# OAuth token as GH_TOKEN/GITHUB_TOKEN, and never set CLAUDE_CODE_OAUTH_TOKEN,
-# so Claude Code in a fresh VM had no credential at all.
+# later one shifts down a slot. The gh token is empty by default (no
+# `--with-creds`), so the guest would export the Claude token as GH_TOKEN/
+# GITHUB_TOKEN and never set CLAUDE_CODE_OAUTH_TOKEN.
 #
 # The empty-gh-token case below is that exact regression, so the assertions
 # deliberately check the *pairing* of value to variable, not just that some
@@ -40,7 +37,7 @@ eval_preamble() {
 
 assert_eq "$(eval_preamble "" "sk-ant-oat01-CLAUDE")" \
 	"gh=[] claude=[sk-ant-oat01-CLAUDE]" \
-	"an empty gh token (what --no-creds forwards) leaves the Claude token in its own slot, rather than shifting it into the gh one"
+	"an empty gh token (the default, without --with-creds) leaves the Claude token in its own slot, rather than shifting it into the gh one"
 
 # --- both present, the ordinary case ---
 

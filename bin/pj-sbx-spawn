@@ -3,15 +3,14 @@
 #
 # Spawns an isolated per-task sandbox: a new git branch + worktree on the
 # host, plus an ephemeral Lima VM (booted from sandbox/lima-template.yaml)
-# with that worktree mounted read-write, Claude Code/GitHub CLI/GitHub
-# Copilot CLI/AWS credentials mounted read-only, Docker plus the Claude
-# Code and GitHub Copilot CLIs provisioned unconditionally, and a VS Code
-# Remote-SSH-ready `ssh <task-name>` entry.
+# with that worktree mounted read-write, Docker plus the Claude Code and
+# GitHub Copilot CLIs provisioned unconditionally, and a VS Code
+# Remote-SSH-ready `ssh <task-name>` entry. By default the VM gets no GitHub
+# or AWS credentials at all; `--with-creds` opts in to them (see below).
 #
-# Also forwards the host's active `gh` auth token into the VM (so gh/
-# Copilot CLI don't need a fresh login) and bootstraps this dotfiles repo
-# inside the VM so the guest gets the same zsh aliases/functions as the
-# host. Claude Code needs one manual one-time step for passwordless auth
+# Also bootstraps this dotfiles repo inside the VM so the guest gets the
+# same zsh aliases/functions as the host, and forwards Claude Code's own
+# sandbox token. Claude Code needs one manual one-time step for passwordless auth
 # inside sandboxes: run `claude setup-token` on the host, then save the
 # resulting token yourself (don't paste it through an agent/chat) to
 # `~/.claude/sandbox-oauth-token`, e.g.:
@@ -19,7 +18,7 @@
 #   echo '<token from above>' > ~/.claude/sandbox-oauth-token
 #   chmod 600 ~/.claude/sandbox-oauth-token
 # Every future spawn picks that file up automatically from then on (read
-# from the host here, the same way the gh token below is, since ~/.claude
+# from the host here, the same way the --with-creds gh token below is, since ~/.claude
 # itself is deliberately not mounted into the VM -- see lima-template.yaml).
 # Without it, Claude Code still works inside the VM, just via an
 # interactive login the first time.
@@ -33,7 +32,7 @@
 # `claude --bg "<prompt>" --dangerously-skip-permissions` works headlessly
 # with zero manual intervention per VM.
 #
-# All of the above -- the forwarded gh/Claude tokens and making zsh the
+# All of the above -- the forwarded tokens and making zsh the
 # active shell -- are exported/exec'd from the guest's own bash login file
 # rather than via `/etc/environment`/`chsh`, since this VM's single SSH
 # ControlMaster connection (opened by Lima at boot) makes every later
@@ -41,7 +40,7 @@
 # no matter how many times you reconnect (confirmed directly; see the
 # comment above the relevant block below for the full explanation).
 #
-# Usage: pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--no-creds] [--with-issues] [--help|-h]
+# Usage: pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--with-creds] [--with-issues] [--help|-h]
 #
 # --template <name> is single-valued (no comma-separated/combined
 # templates): it selects one of the named provisioning templates under
@@ -80,14 +79,16 @@
 # host<->guest mapping is printed once the VM is up. Omitting `--ports`
 # leaves forwarding unchanged (SSH-only).
 #
-# --no-creds is optional, and is what you want for a VM that will run an
-# unattended coding agent: it withholds the host's `gh` auth token and drops
-# the `~/.config/gh`, `~/.aws` and `AWS_PROFILE` passthroughs, leaving the VM
-# able to read and write /workspace and nothing else. An autonomous run needs
-# no ability to push to arbitrary GitHub repos or reach the user's cloud
-# account, and a credential that was never forwarded can't be exfiltrated by a
-# prompt injection sitting in the repo the agent was pointed at. Claude Code's
-# own token is still forwarded -- without it the agent can't run at all.
+# --with-creds is optional, and opts the VM in to the host's GitHub and AWS
+# credentials: the host's `gh auth token` is forwarded as GH_TOKEN/
+# GITHUB_TOKEN, and `~/.config/gh`, `~/.aws` and `AWS_PROFILE` are passed
+# through read-only. That token can push to any repo the host user can, so
+# leave it off for a VM that will run an unattended coding agent. Without it
+# (the default) the VM can read and write /workspace and nothing else: a
+# credential that was never forwarded can't be exfiltrated by a prompt
+# injection sitting in the repo the agent was pointed at. Claude Code's own
+# token is forwarded either way -- without it the agent can't run at all.
+# `--no-creds` is still accepted and changes nothing, since it is the default.
 #
 # Separately, and regardless of any flag, an integrity manifest of the
 # spawning repo's real git directory is recorded on the host before the VM
@@ -139,13 +140,14 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 . "$DOTFILES_HOME/sandbox/lib/base_template.sh"
 
-templates_dir="$DOTFILES_HOME/sandbox/templates"
+# Both overridable from the environment so the tests can point spawn at
+# fixture directories instead of writing into this repo's own tree.
+templates_dir="${DOTFILES_SANDBOX_TEMPLATES_DIR:-$DOTFILES_HOME/sandbox/templates}"
 
-# Gitignored, machine/company-specific --template templates (issue 009 --
-# see issues/prd-local-templates.md): merged with templates_dir above by
-# every sandbox_base_template_* call below, local wins on a name
-# collision. Doesn't need to exist -- see local/ in the README.
-local_templates_dir="$DOTFILES_HOME/local/sandbox/templates"
+# Gitignored, machine/company-specific --template templates: merged with
+# templates_dir above by every sandbox_base_template_* call below, local wins
+# on a name collision. Doesn't need to exist -- see local/ in the README.
+local_templates_dir="${DOTFILES_SANDBOX_LOCAL_TEMPLATES_DIR:-$DOTFILES_HOME/local/sandbox/templates}"
 
 for arg in "$@"; do
 	case "$arg" in
@@ -174,13 +176,16 @@ from_ref=""
 from_given=""
 ports_arg=""
 post_create_value=""
-no_creds=""
+with_creds=""
 with_issues=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
+		--with-creds)
+			with_creds=1
+			shift
+			;;
 		--no-creds)
-			no_creds=1
 			shift
 			;;
 		--with-issues)
@@ -219,7 +224,7 @@ fi
 
 if [ -z "$task_name" ]; then
 	{
-		printf '%sUsage:%s pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--no-creds] [--with-issues]\n\n' "$C_BOLD" "$C_RESET"
+		printf '%sUsage:%s pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--with-creds] [--with-issues]\n\n' "$C_BOLD" "$C_RESET"
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
 	} >&2
 	exit 1
@@ -246,6 +251,14 @@ if [ -z "$base_name" ]; then
 		printf '%spj-sbx-spawn:%s --template <name> is required (or put a default name in the repo'"'"'s .pj/sandbox-template)\n\n' "$C_RED" "$C_RESET"
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
 	} >&2
+	exit 1
+fi
+
+# A name that isn't a plain file name could resolve outside the templates
+# directories -- `../../agents` from a cloned repo's .pj/sandbox-template --
+# and a template can copy host files into the guest or mount host paths.
+if ! sandbox_base_template_name_valid "$base_name"; then
+	printf "%spj-sbx-spawn:%s invalid template name '%s' (from %s) -- a template name can't be empty, contain '/', or start with '.'\n" "$C_RED" "$C_RESET" "$base_name" "$base_source" >&2
 	exit 1
 fi
 
@@ -344,15 +357,15 @@ if [ -e "$legacy_worktree_path" ] && git -C "$repo_root" worktree list --porcela
 	worktree_path="$legacy_worktree_path"
 fi
 
-mkdir -p "$sandbox_root/lima-configs"
-# pj-sbx-list reads this back: the worktree path is no longer derivable from
-# sandbox_root's layout.
-printf '%s\n' "$worktree_path" > "$sandbox_root/lima-configs/$instance_name.worktree"
-
 worktree_action="$(sandbox_resolve_worktree_action "$repo_root" "$worktree_path" "$instance_name")" || {
 	printf "%spj-sbx-spawn:%s '%s' exists but isn't a registered git worktree of this repo -- pick a different task name or remove it first\n" "$C_RED" "$C_RESET" "$worktree_path" >&2
 	exit 1
 }
+
+mkdir -p "$sandbox_root/lima-configs"
+# pj-sbx-list reads this back: the worktree path isn't derivable from
+# sandbox_root's layout.
+printf '%s\n' "$worktree_path" > "$sandbox_root/lima-configs/$instance_name.worktree"
 
 if [ -n "$from_ref" ] && [ "$worktree_action" != create ]; then
 	echo "pj-sbx-spawn: note: --from '$from_ref' ignored -- branch '$instance_name' already exists, and keeps its own history"
@@ -395,11 +408,6 @@ case "$worktree_action" in
 		;;
 esac
 
-# If the source repo has a <repo_name>.code-workspace file at its root,
-# copy it into the new worktree (overwriting any copy `git worktree add`
-# already placed there if it happened to be tracked) so VS Code can be
-# opened against the sandboxed worktree directly. No-op, no output, if
-# the source repo has no such file.
 if [ -n "$with_issues" ] && [ "$worktree_action" != resume ]; then
 	if [ -d "$repo_root/issues" ]; then
 		echo "pj-sbx-spawn: copying the host's issues/ tree into the new worktree..."
@@ -409,6 +417,11 @@ if [ -n "$with_issues" ] && [ "$worktree_action" != resume ]; then
 	fi
 fi
 
+# If the source repo has a <repo_name>.code-workspace file at its root,
+# copy it into the new worktree (overwriting any copy `git worktree add`
+# already placed there if it happened to be tracked) so VS Code can be
+# opened against the sandboxed worktree directly. No-op, no output, if
+# the source repo has no such file.
 workspace_path=""
 if workspace_source="$(sandbox_workspace_source_path "$repo_root")"; then
 	workspace_path="$(sandbox_workspace_write "$workspace_source" "$repo_root" "$worktree_path")"
@@ -432,13 +445,14 @@ combined_provision_path="$(mktemp)"
 [ -n "$base_provision_path" ] && cat "$base_provision_path" >> "$combined_provision_path"
 sandbox_base_template_files_provision_yaml "$base_files_manifest_path" >> "$combined_provision_path"
 
-if [ -n "$no_creds" ]; then
-	credential_mounts=no
-	aws_profile=""
-	echo "pj-sbx-spawn: --no-creds -- withholding gh/AWS credentials from this VM"
-else
+if [ -n "$with_creds" ]; then
 	credential_mounts=yes
 	aws_profile="${AWS_PROFILE:-}"
+	echo "pj-sbx-spawn: --with-creds -- passing gh/AWS credentials through to this VM"
+else
+	credential_mounts=no
+	aws_profile=""
+	echo "pj-sbx-spawn: withholding gh/AWS credentials from this VM (--with-creds opts in)"
 fi
 
 sandbox_render_lima_config \
@@ -487,8 +501,8 @@ ssh_block="$(sandbox_ssh_render_host_block "$instance_name" "$lima_ssh_config")"
 sandbox_ssh_write_entry "$ssh_include_file" "$instance_name" "$ssh_block"
 sandbox_ssh_ensure_include "$ssh_include_file" "$ssh_config_file"
 
-# Capture the host's currently-active `gh` auth token, to forward into the
-# VM below so `gh` and the Copilot CLI (which both accept GH_TOKEN/
+# With --with-creds, capture the host's currently-active `gh` auth token, to
+# forward into the VM below so `gh` and the Copilot CLI (which both accept GH_TOKEN/
 # GITHUB_TOKEN in place of their own login) work without a fresh
 # device-flow login inside the VM -- both otherwise store their real
 # credential in the host's macOS Keychain, which the mounted ~/.config/gh
@@ -498,8 +512,8 @@ sandbox_ssh_ensure_include "$ssh_include_file" "$ssh_config_file"
 # below, so it never appears in `ps` output on either machine, shell
 # history, or the per-task Lima config on disk.
 gh_token=""
-if [ -n "$no_creds" ]; then
-	echo "pj-sbx-spawn: --no-creds -- not forwarding a gh auth token"
+if [ -z "$with_creds" ]; then
+	echo "pj-sbx-spawn: not forwarding a gh auth token (--with-creds opts in)"
 elif command -v gh >/dev/null 2>&1 && gh_token="$(gh auth token 2>/dev/null)" && [ -n "$gh_token" ]; then
 	echo "pj-sbx-spawn: forwarding the host's active 'gh' auth token into the VM for gh/Copilot CLI..."
 else
@@ -521,7 +535,7 @@ fi
 
 # Bootstrap this dotfiles repo inside the VM (mounted read-only above) so
 # the guest gets the same zsh aliases/functions as the host, wire up
-# forwarded auth (the gh token captured above, plus Claude Code's
+# forwarded auth (the gh token captured above, if any, plus Claude Code's
 # long-lived token if the user has opted in -- see the pj-sbx-spawn
 # header/README for the one-time `claude setup-token` step), and make zsh
 # the shell every session actually lands in.
@@ -557,11 +571,8 @@ fi
 # Not positional arguments, because ssh does not preserve argument
 # boundaries -- it joins its command argv into one string for the remote
 # login shell to re-split, so an empty argument vanishes and shifts every
-# later one down a slot. That isn't hypothetical: it's what `sh -s --
-# "$gh_token" "$claude_token"` did under --no-creds, where the gh token is
-# empty by design. The guest took the Claude token as $1, exported it as
-# GH_TOKEN/GITHUB_TOKEN (handing an Anthropic credential to github.com on
-# the next `gh` call), and never set CLAUDE_CODE_OAUTH_TOKEN at all.
+# later one down a slot. The gh token is empty by default, so the
+# Claude token would land in the gh token's slot.
 #
 # Not an embedded `read`, because stdin here is the script's own source
 # (`sh -s` reads its script from stdin), and mixing a script's source with

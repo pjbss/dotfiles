@@ -63,6 +63,43 @@ else
 	echo "PASS: sandbox_base_template_path rejects a comma-separated multi-value name"
 fi
 
+# --- names that could resolve outside the templates directories ---
+#
+# The name can come from a cloned repo's .pj/sandbox-template. Each of these
+# would otherwise resolve to something that exists: the directories' parent,
+# a sibling's entry through it, or a hidden entry.
+
+mkdir -p "$templates_dir/.hidden-template"
+for bad_name in "" . .. ../../agents "../$(basename "$templates_dir")/none" sub/none .hidden-template; do
+	if bad_output="$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" "$bad_name" 2>"$templates_dir.stderr")"; then
+		echo "FAIL: sandbox_base_template_path rejects the template name '$bad_name' (resolved to '$bad_output')"
+		failures=$((failures + 1))
+	else
+		echo "PASS: sandbox_base_template_path rejects the template name '$bad_name'"
+	fi
+	assert_eq "" "$bad_output" "sandbox_base_template_path prints nothing on stdout for '$bad_name'"
+	case "$(cat "$templates_dir.stderr")" in
+	*"invalid template name '$bad_name'"*) echo "PASS: sandbox_base_template_path says why '$bad_name' is rejected" ;;
+	*) echo "FAIL: sandbox_base_template_path says why '$bad_name' is rejected (got: $(cat "$templates_dir.stderr"))"; failures=$((failures + 1)) ;;
+	esac
+	if sandbox_base_template_name_valid "$bad_name"; then
+		echo "FAIL: sandbox_base_template_name_valid rejects '$bad_name'"
+		failures=$((failures + 1))
+	else
+		echo "PASS: sandbox_base_template_name_valid rejects '$bad_name'"
+	fi
+done
+rm -rf "$templates_dir/.hidden-template" "$templates_dir.stderr"
+
+for good_name in none python3.12 my_template-2; do
+	if sandbox_base_template_name_valid "$good_name"; then
+		echo "PASS: sandbox_base_template_name_valid accepts '$good_name'"
+	else
+		echo "FAIL: sandbox_base_template_name_valid accepts '$good_name'"
+		failures=$((failures + 1))
+	fi
+done
+
 # --- a local-only name resolves, with no checked-in counterpart ---
 
 touch "$local_templates_dir/webtools"

@@ -148,7 +148,8 @@ directory, so it's skipped by construction.
 Spins up a disposable, per-task Lima VM with the task's git worktree mounted
 read-write, so an agent (Claude Code or GitHub Copilot CLI) can be given
 free rein without touching the host directly or ever seeing git push
-credentials.
+credentials. GitHub and AWS credentials stay on the host unless you opt in
+with `--with-creds`.
 
 ### Working a feature end to end
 
@@ -162,7 +163,7 @@ person can check, step 5 is where you check it. Everything else is mechanical.
 **1. Spawn a sandbox, from the repo you want to work on.**
 
     $ cd ~/code/my-project
-    $ pj-sbx-spawn add-csv-export --template python3.12 --no-creds
+    $ pj-sbx-spawn add-csv-export --template python3.12
 
 The task name becomes the branch, the worktree directory, the Lima VM, and the
 `ssh` host alias -- one name for the whole task. The branch starts from the
@@ -175,9 +176,10 @@ worktree's own build output run. (The Lima config and integrity manifest stay
 under `~/.sandbox-worktrees/my-project/lima-configs/`.) `--template list` shows
 the available provisioning templates; `--template none` is a bare VM. A repo
 that always wants the same one can name it in `.pj/sandbox-template` and drop
-the flag. Use `--no-creds`
-for anything you plan to leave running unattended (see Containment below), and
-add `--ports 8000` if you need to reach a dev server from the host.
+the flag. The VM gets no GitHub or AWS credentials unless you pass
+`--with-creds`, so leave that off for anything you plan to leave running
+unattended (see Containment below). Add `--ports 8000` if you need to reach a
+dev server from the host.
 
 First spawn of a repo takes a few minutes while the VM provisions. Later ones
 reuse the image.
@@ -449,7 +451,7 @@ later with everything where you left it.
 ### Commands
 
 - `pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <list>]
-  [--post-create <path-or-command>]` -- creates a new branch + worktree on the host, boots a
+  [--post-create <path-or-command>] [--with-creds] [--with-issues]` -- creates a new branch + worktree on the host, boots a
   Lima VM with that worktree mounted read-write, and wires up a VS Code
   Remote-SSH-ready `ssh <task-name>` entry. Every VM gets Docker, Node, the
   Claude Code/GitHub Copilot CLIs, `gh`, git-lfs, tmux, and nginx (installed
@@ -477,9 +479,12 @@ later with everything where you left it.
     same host port when it's free, or to the first free port scanning upward
     from it -- so the same project can run in several sandboxes at once
     without their ports colliding. The mapping is printed once the VM is up.
-  - `--no-creds` withholds the host's `gh` token and the `~/.config/gh`,
-    `~/.aws` and `AWS_PROFILE` passthroughs -- what you want for a VM that
-    will run an unattended agent. See Containment below.
+  - `--with-creds` forwards the host's `gh auth token` as
+    `GH_TOKEN`/`GITHUB_TOKEN` and passes `~/.config/gh`, `~/.aws` and
+    `AWS_PROFILE` through read-only. Off by default: that token can push to
+    any repo you can, so don't use it for a VM that will run an unattended
+    agent. `--no-creds` is still accepted and changes nothing. See
+    Containment below.
   - `--post-create <path-or-command>` runs once per worktree, in the guest,
     with `/workspace` as the working directory, after the guest bootstrap. If
     the value names an existing file -- a relative path resolved against the
@@ -521,9 +526,9 @@ later with everything where you left it.
 ### What's inside every sandbox
 
 - The task's worktree, mounted read-write at `/workspace`.
-- Claude Code, GitHub CLI, GitHub Copilot CLI, and AWS (`~/.aws` +
-  `$AWS_PROFILE`) config mounted read-only -- never git push credentials or
-  SSH keys.
+- Claude Code's own token, forwarded from the host. With `--with-creds`
+  only, the host's `gh` token plus GitHub CLI and AWS (`~/.aws` +
+  `$AWS_PROFILE`) config mounted read-only. Never SSH keys.
 - Docker, Node/npm, and the `claude`/`copilot` CLIs, installed
   unconditionally.
 - This dotfiles repo itself, mounted read-only and bootstrapped inside the
@@ -536,9 +541,11 @@ later with everything where you left it.
 the macOS Keychain, which a Linux VM can't reach -- mounting their config
 directories alone isn't enough. `pj-sbx-spawn` works around this:
 
-- **gh / Copilot CLI**: forwards the host's currently-active `gh auth
-  token` into the VM as `GH_TOKEN`/`GITHUB_TOKEN` at spawn time. Requires
-  `gh auth login` on the host; no extra setup otherwise.
+- **gh / Copilot CLI**: with `--with-creds`, forwards the host's
+  currently-active `gh auth token` into the VM as `GH_TOKEN`/`GITHUB_TOKEN`
+  at spawn time. Requires `gh auth login` on the host; no extra setup
+  otherwise. Without the flag, `gh` and Copilot CLI need a login inside the
+  VM.
 - **Claude Code**: needs a one-time manual step, since there's no
   equivalent "current session" token to forward automatically:
 
@@ -695,16 +702,23 @@ The check lives on the host on purpose. The guest has passwordless `sudo` and
 Docker group membership, so any guard placed *inside* the VM can be removed by
 whatever is running in it.
 
-For an unattended agent, also withhold the credentials it doesn't need:
+Credentials an agent doesn't need are withheld by default:
 
-    $ pj-sbx-spawn <task-name> --template none --no-creds
+    $ pj-sbx-spawn <task-name> --template none
 
-That skips forwarding the host's `gh` auth token and drops the `~/.config/gh`,
-`~/.aws` and `AWS_PROFILE` passthroughs, leaving the VM able to read and write
+doesn't forward the host's `gh` auth token and leaves out the `~/.config/gh`,
+`~/.aws` and `AWS_PROFILE` passthroughs, so the VM can read and write
 `/workspace` and little else. Claude Code's own token is still forwarded --
-without it the agent can't run. The reasoning is simply that a credential which
-was never forwarded can't be exfiltrated by a prompt injection sitting in the
-repo the agent was pointed at.
+without it the agent can't run. A credential which was never forwarded can't be
+exfiltrated by a prompt injection sitting in the repo the agent was pointed at.
+`--with-creds` opts back in, for an interactive session where you want `gh` to
+work; don't use it for a VM that will run unattended, since that token can
+push.
+
+A template name (from `--template` or `.pj/sandbox-template`) must be a plain
+name: one that is empty, contains `/` or starts with `.` is refused, so a cloned
+repo's `.pj/sandbox-template` can't point spawn at a directory outside the
+templates directories.
 
 Agents never publish a stack either. The Claude Code guard hook refuses
 `gh stack submit`, `push`, `sync`, `merge`, `link` and `unstack` (or its

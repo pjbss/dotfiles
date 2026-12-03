@@ -209,6 +209,16 @@ sandbox_port_forwards_yaml() {
 	fi
 }
 
+# sandbox_sed_replacement_escape VALUE
+#
+# Echoes VALUE with `\`, `&` and `|` backslash-escaped, so it can be used as
+# the replacement in a `s|...|...|` sed command and come out literally: `&`
+# would otherwise expand to the matched text, `|` would end the command, and
+# `\` would start an escape.
+sandbox_sed_replacement_escape() {
+	printf '%s\n' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+
 # sandbox_render_lima_config TEMPLATE SSH_PORT WORKTREE_PATH [AWS_PROFILE] [DOTFILES_PATH] [REPO_GITDIR] [BASE_TEMPLATE] [PORT_FORWARD_MAPPINGS] [BASE_MOUNTS] [BASE_PORT_FORWARDS] [CREDENTIAL_MOUNTS]
 #
 # Renders a per-task Lima YAML config to stdout: substitutes the SSH port,
@@ -269,15 +279,19 @@ sandbox_port_forwards_yaml() {
 # its own service listens on) independently of whether `--ports` was ever
 # passed.
 #
-# CREDENTIAL_MOUNTS is "no" to drop TEMPLATE's `~/.config/gh` and `~/.aws`
-# mounts, and anything else (including omitted) to keep them. "no" is what
-# pj-sbx-spawn's `--no-creds` passes, for a VM that will run an unattended
-# coding agent: such a run needs to read and write /workspace, and nothing
-# else. It has no business being able to push to arbitrary GitHub repos or
-# reach the user's cloud account, and a credential it never receives is one
-# that can't be exfiltrated by a prompt injection sitting in the repo it was
-# pointed at. Filtered out here rather than made a placeholder so the template
-# keeps stating the full, normal mount set in one readable place.
+# CREDENTIAL_MOUNTS is "yes" to keep TEMPLATE's `~/.config/gh` and `~/.aws`
+# mounts, and anything else (including omitted) to drop them. "yes" is what
+# pj-sbx-spawn's `--with-creds` passes; without it a VM gets /workspace to
+# read and write, and nothing else. It has no business being able to push to
+# arbitrary GitHub repos or reach the user's cloud account, and a credential
+# it never receives is one that can't be exfiltrated by a prompt injection
+# sitting in the repo it was pointed at. Filtered out here rather than made a
+# placeholder so the template keeps stating the full mount set in one
+# readable place.
+#
+# The path values are escaped for sed's replacement text
+# (sandbox_sed_replacement_escape), so a `&`, `|` or `\` in a path lands in
+# the config literally.
 sandbox_render_lima_config() {
 	template="$1"
 	ssh_port="$2"
@@ -289,16 +303,16 @@ sandbox_render_lima_config() {
 	port_forward_mappings="${8:-}"
 	base_mounts="${9:-}"
 	base_port_forwards="${10:-}"
-	credential_mounts="${11:-yes}"
+	credential_mounts="${11:-no}"
 
 	port_forwards_file="$(mktemp)"
 	sandbox_port_forwards_yaml "$port_forward_mappings" "$base_port_forwards" > "$port_forwards_file"
 
 	sed \
-		-e "s|__SANDBOX_SSH_PORT__|$ssh_port|" \
-		-e "s|__SANDBOX_WORKTREE_PATH__|$worktree_path|" \
-		-e "s|__SANDBOX_DOTFILES_PATH__|$dotfiles_path|" \
-		-e "s|__SANDBOX_REPO_GITDIR__|$repo_gitdir|" \
+		-e "s|__SANDBOX_SSH_PORT__|$(sandbox_sed_replacement_escape "$ssh_port")|" \
+		-e "s|__SANDBOX_WORKTREE_PATH__|$(sandbox_sed_replacement_escape "$worktree_path")|" \
+		-e "s|__SANDBOX_DOTFILES_PATH__|$(sandbox_sed_replacement_escape "$dotfiles_path")|" \
+		-e "s|__SANDBOX_REPO_GITDIR__|$(sandbox_sed_replacement_escape "$repo_gitdir")|" \
 		"$template" | {
 			if [ -n "$base_template" ]; then
 				sed -e "/^__SANDBOX_BASE_PROVISION__\$/r $base_template" -e "/^__SANDBOX_BASE_PROVISION__\$/d"
@@ -318,7 +332,7 @@ sandbox_render_lima_config() {
 				sed -e "/^__SANDBOX_PORT_FORWARDS__\$/d"
 			fi
 		} | {
-			if [ "$credential_mounts" = no ]; then
+			if [ "$credential_mounts" != yes ]; then
 				# Drops each credential mount's whole list item: the
 				# `- location:` line plus every indented key under it, rather
 				# than a fixed line count, so adding a key to one of those
@@ -411,20 +425,13 @@ sandbox_shell_quote() {
 # Echoes the two shell assignments that carry the host's forwarded credentials
 # into the guest bootstrap script, for prepending to that script on stdin.
 #
-# This exists because the tokens used to travel as positional arguments
-# (`ssh host sh -s -- "$gh_token" "$claude_token"`), and that silently
-# corrupted them. ssh does not preserve argument boundaries: it joins its
-# command argv into a single string and hands it to the remote login shell,
-# which re-splits it. An empty argument does not survive that round trip -- it
-# vanishes, and every argument after it shifts down one position.
-#
-# So with `--no-creds` (gh token deliberately empty, the documented setup for
-# an unattended agent), the guest received the *Claude* token as $1 and
-# nothing as $2. It exported the Anthropic OAuth token as GH_TOKEN/
-# GITHUB_TOKEN -- handing it to github.com on the next `gh` call -- and never
-# set CLAUDE_CODE_OAUTH_TOKEN at all, so Claude Code in a fresh VM had no
-# credential. The same shift fired without --no-creds whenever host `gh`
-# simply wasn't logged in.
+# Not positional arguments (`ssh host sh -s -- "$gh_token" "$claude_token"`):
+# ssh does not preserve argument boundaries. It joins its command argv into a
+# single string and hands it to the remote login shell, which re-splits it,
+# so an empty argument vanishes and every argument after it shifts down one
+# position. The gh token is empty by default (no `--with-creds`), and then the
+# guest would export the Claude token as GH_TOKEN/GITHUB_TOKEN -- handing it
+# to github.com on the next `gh` call -- and never set CLAUDE_CODE_OAUTH_TOKEN.
 #
 # Passing the values as assignments on the script's own stdin sidesteps
 # argument splitting entirely, and keeps them off both machines' command

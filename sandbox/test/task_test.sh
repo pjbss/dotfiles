@@ -311,7 +311,39 @@ case "$rendered_with_gitdir" in
 *) echo "FAIL: sandbox_render_lima_config substitutes the repo git-common-dir path"; failures=$((failures + 1)) ;;
 esac
 
-rm -f "$fixture_template" "$fixture_template_dotfiles" "$fixture_template_gitdir"
+# --- sandbox_render_lima_config: paths with sed-special characters ---
+#
+# The paths go into a sed replacement, where `&` means "the matched text",
+# `|` is the delimiter used here, and `\` starts an escape. Each must land in
+# the rendered config literally.
+
+fixture_template_all_paths="$(mktemp)"
+cat > "$fixture_template_all_paths" <<-'EOF'
+worktree: __SANDBOX_WORKTREE_PATH__
+dotfiles: __SANDBOX_DOTFILES_PATH__
+gitdir: __SANDBOX_REPO_GITDIR__
+EOF
+
+awkward_worktree='/Users/me/src/R&D/x|y\z-worktree-task'
+awkward_dotfiles='/Users/me/a&b|c\d/dotfiles'
+awkward_gitdir='/Users/me/src/R&D/x|y\z/.git'
+
+if rendered_awkward="$(sandbox_render_lima_config "$fixture_template_all_paths" 60099 "$awkward_worktree" '' "$awkward_dotfiles" "$awkward_gitdir" 2>&1)"; then
+	echo "PASS: sandbox_render_lima_config renders paths containing &, | and \\"
+else
+	echo "FAIL: sandbox_render_lima_config renders paths containing &, | and \\ (got: $rendered_awkward)"
+	failures=$((failures + 1))
+fi
+
+assert_eq "worktree: $awkward_worktree
+dotfiles: $awkward_dotfiles
+gitdir: $awkward_gitdir" "$rendered_awkward" \
+	"sandbox_render_lima_config substitutes paths containing &, | and \\ literally"
+
+assert_eq 'a\&b\|c\\d' "$(sandbox_sed_replacement_escape 'a&b|c\d')" \
+	"sandbox_sed_replacement_escape escapes &, | and \\"
+
+rm -f "$fixture_template" "$fixture_template_dotfiles" "$fixture_template_gitdir" "$fixture_template_all_paths"
 
 # --- sandbox_render_lima_config: --base template provisioning (issue 003) ---
 

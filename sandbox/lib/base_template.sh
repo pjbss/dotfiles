@@ -13,6 +13,20 @@
 # sandbox_base_template_provision_path/sandbox_base_template_mounts_path
 # below). Meant to be sourced, not executed directly.
 
+# sandbox_base_template_name_valid NAME
+#
+# True (exit 0) if NAME can only ever name an entry directly inside a
+# templates directory: not empty, no `/`, and not starting with `.` (which
+# rules out `.`, `..` and hidden entries). NAME may come from a cloned repo's
+# `.pj/sandbox-template`, and a template can copy host files into the guest
+# or mount host paths, so a name like `../../agents` must never resolve.
+sandbox_base_template_name_valid() {
+	case "$1" in
+		'' | .* | */*) return 1 ;;
+	esac
+	return 0
+}
+
 # sandbox_base_template_path CHECKED_IN_DIR LOCAL_DIR NAME
 #
 # Prints the resolved template path for NAME (a file, today's shape, or a
@@ -25,11 +39,17 @@
 # isn't found in either directory -- this also covers a comma-separated/
 # multi-value NAME (e.g. "python3.12,node20"), since no template file or
 # directory is ever named that: exactly one template applies per sandbox,
-# by construction rather than extra parsing.
+# by construction rather than extra parsing. A NAME rejected by
+# sandbox_base_template_name_valid returns 1 too, with the reason on stderr.
 sandbox_base_template_path() {
 	checked_in_dir="$1"
 	local_dir="$2"
 	name="$3"
+
+	if ! sandbox_base_template_name_valid "$name"; then
+		echo "sandbox_base_template_path: invalid template name '$name' -- a template name can't be empty, contain '/', or start with '.'" >&2
+		return 1
+	fi
 
 	local_candidate="$local_dir/$name"
 	if [ -e "$local_candidate" ]; then

@@ -35,7 +35,7 @@
 #                      reached from the host.
 #
 # Example:
-#   pj-sbx-spawn my-task --template none --no-creds
+#   pj-sbx-spawn my-task --template none
 #   pj-sbx-ssh my-task          # plan interactively: pj-clarify, pj-write-prd, pj-write-plan, pj-plan-issues
 #   pj-sbx-run my-task --max-issues 1
 #   # Ctrl-b d (or the connection drops): the loop carries on in the VM
@@ -120,6 +120,9 @@ case "$project_dir" in
 	/*) ;;
 	*) project_dir="/workspace/$project_dir" ;;
 esac
+# Always quoted, like every other word of the remote command, so a `'` or `$`
+# in the directory reaches the guest's `cd` literally.
+quoted_project_dir="$(sandbox_shell_quote "$project_dir")"
 
 instance_name="$(sandbox_instance_name "$task_name")"
 
@@ -174,7 +177,7 @@ case "$state" in
 		printf "%spj-sbx-run:%s no tmux in '%s' (provisioned before it was added); running over plain ssh, so a dropped connection kills the loop.\n" \
 			"$C_YELLOW" "$C_RESET" "$instance_name"
 		printf "%spj-sbx-run:%s dispatching the issue loop into '%s'...\n\n" "$C_CYAN" "$C_RESET" "$instance_name"
-		ssh -t "$instance_name" "cd '$project_dir' && pj-run-issues$loop_args" || attach_status=$?
+		ssh -t "$instance_name" "cd $quoted_project_dir && pj-run-issues$loop_args" || attach_status=$?
 
 		printf "\n%spj-sbx-run:%s loop exited %s -- re-checking git directory integrity\n" \
 			"$C_CYAN" "$C_RESET" "$attach_status"
@@ -200,7 +203,7 @@ case "$state" in
 		# records the status before waiting for Enter, so the final output
 		# stays on screen and a run that ends while detached is still known to
 		# have ended.
-		loop_cmd="cd '$project_dir' && pj-run-issues$loop_args; s=\$?; echo \"\$s\" > '$status_file'; printf '\\npj-run-issues exited %s -- press Enter to close.\\n' \"\$s\"; read -r _"
+		loop_cmd="cd $quoted_project_dir && pj-run-issues$loop_args; s=\$?; echo \"\$s\" > '$status_file'; printf '\\npj-run-issues exited %s -- press Enter to close.\\n' \"\$s\"; read -r _"
 		ssh -t "$instance_name" "rm -f '$status_file' && tmux new-session -A -s '$session' $(remote_quote "$loop_cmd")" || attach_status=$?
 		;;
 esac

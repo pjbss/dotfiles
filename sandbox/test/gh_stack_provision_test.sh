@@ -7,8 +7,8 @@
 #
 # The extension installs per user (under ~/.local/share/gh/extensions), so it
 # needs a `mode: user` provision step rather than the existing system one. It
-# has to work in a --no-creds VM, where there are no gh credentials at all,
-# and it must not read them in a VM that has them. Its version is pinned in
+# has to work in a VM without gh credentials (the default), and it must not
+# read them in one spawned --with-creds. Its version is pinned in
 # one place: the stub gh the stack-mode tests run against
 # (agents/test/stubs/gh) encodes that version's behaviour.
 #

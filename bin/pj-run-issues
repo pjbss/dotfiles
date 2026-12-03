@@ -114,7 +114,7 @@
 # that a reasonable thing to do rather than a reckless one.
 #
 # Strips GH_TOKEN, GITHUB_TOKEN and every AWS_* variable from the environment
-# it hands to its children, even in a VM spawned without --no-creds. An
+# it hands to its children, even in a VM spawned with --with-creds. An
 # autonomous coding run needs to read and write the worktree; it does not need
 # to be able to push to arbitrary repositories or reach a cloud account, and a
 # credential that isn't in the environment can't be exfiltrated by a prompt
@@ -408,7 +408,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ ! -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ] && [ -z "$force" ]; then
-	fail "not inside a sandbox. This runs a coding agent unattended with permissions disabled -- the VM is what makes that reasonable. Spawn one with 'pj-sbx-spawn <task> --template <name> --no-creds' and run it there, or pass --force if you genuinely mean to do this on this machine."
+	fail "not inside a sandbox. This runs a coding agent unattended with permissions disabled -- the VM is what makes that reasonable. Spawn one with 'pj-sbx-spawn <task> --template <name>' and run it there, or pass --force if you genuinely mean to do this on this machine."
 fi
 
 # PJ_CLAUDE_ARGS is appended after the flags below, and claude takes the last

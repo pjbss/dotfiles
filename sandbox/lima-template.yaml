@@ -3,7 +3,9 @@
 # Base Lima VM config for dotfiles sandbox tasks (issue 003). An Ubuntu VM
 # with the task's worktree mounted read-write, plus read-only host
 # credential mounts (issue 004: GitHub CLI auth, AWS config/SSO cache --
-# no git credentials or SSH keys, by PRD design), plus Docker and the
+# no git credentials or SSH keys, by PRD design) that
+# sandbox_render_lima_config drops unless pj-sbx-spawn was given
+# --with-creds, plus Docker and the
 # Claude Code/GitHub CLI/GitHub Copilot CLIs provisioned unconditionally
 # on every VM (issue 008's "Docker available in every spawned VM"
 # acceptance criterion, extended to cover the agent CLIs).
@@ -214,8 +216,8 @@ provision:
 # that installs gh. Local stack operations (init, add, view, rebase) need no
 # GitHub auth, and neither does installing a public extension, so every gh
 # call here runs against an empty throwaway gh config with the token variables
-# unset: it works the same in a --no-creds VM and never reads credentials in
-# one that has them. A cheap no-op on re-boot once the pinned version is in
+# unset: it works the same in a VM without credentials and never reads them in
+# one spawned --with-creds. A cheap no-op on re-boot once the pinned version is in
 # place. (Lima runs every system step before any user step, whatever their
 # order here.)
 - mode: user

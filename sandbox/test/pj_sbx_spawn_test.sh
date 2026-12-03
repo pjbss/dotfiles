@@ -21,14 +21,11 @@
 # worktree_test.sh -- rather than exercising the rest of the spawn flow
 # (worktree creation, `limactl start`, SSH bootstrap), which the PRD's
 # Testing Decisions deliberately leave untested by automation (no real
-# Lima VM boots in CI). The `--base list` template-discovery case is the
-# one exception that touches the real sandbox/templates/ directory (a
-# throwaway fixture file, removed via `trap` even on failure) rather than
-# a fixture dir, since that's the actual directory issue 004 requires it
-# to enumerate. The local-template-merge cases (issue 009, see
-# issues/prd-local-templates.md) touch the real, normally-nonexistent
-# $DOTFILES_HOME/local/sandbox/templates/ the same way, via a `trap`-
-# guarded fixture directory created and torn down within the test.
+# Lima VM boots in CI). Spawn is pointed at fixture template directories
+# through DOTFILES_SANDBOX_TEMPLATES_DIR and
+# DOTFILES_SANDBOX_LOCAL_TEMPLATES_DIR -- the checked-in one a copy of the
+# real sandbox/templates/ -- so the template-discovery cases can add and
+# remove entries without ever writing into this repo's tree.
 
 set -euo pipefail
 
@@ -48,6 +45,16 @@ git -C "$fixture_repo" -c user.email=test@example.com -c user.name=test commit -
 # Isolated from the real $HOME even though neither case below should ever
 # reach the point where this is read.
 sandbox_worktree_root="$(mktemp -d)"
+
+# Spawn reads templates from these instead of the repo's own directories.
+# The local one starts out absent, the common case on a real machine.
+fixture_templates_root="$(mktemp -d)"
+trap 'rm -rf "$fixture_templates_root"' EXIT
+fixture_templates_dir="$fixture_templates_root/templates"
+cp -R "$DOTFILES_HOME/sandbox/templates" "$fixture_templates_dir"
+fixture_local_templates_dir="$fixture_templates_root/local-templates"
+export DOTFILES_SANDBOX_TEMPLATES_DIR="$fixture_templates_dir"
+export DOTFILES_SANDBOX_LOCAL_TEMPLATES_DIR="$fixture_local_templates_dir"
 
 run_spawn() {
 	if spawn_output="$(cd "$fixture_repo" && SANDBOX_WORKTREE_ROOT="$sandbox_worktree_root" "$SPAWN" "$@" 2>&1)"; then
@@ -189,11 +196,8 @@ esac
 
 # --- --base list picks up a new template file with no code change ---
 
-real_templates_dir="$SANDBOX_DIR/templates"
 fixture_template_name="__pj_sbx_spawn_test_fixture_template__"
-trap 'rm -f "$real_templates_dir/$fixture_template_name"' EXIT
-
-touch "$real_templates_dir/$fixture_template_name"
+touch "$fixture_templates_dir/$fixture_template_name"
 
 run_spawn --base list
 
@@ -202,14 +206,7 @@ case "$spawn_output" in
 *) echo "FAIL: pj-sbx-spawn --base list picks up a newly-added sandbox/templates/ file with no code change (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
-rm -f "$real_templates_dir/$fixture_template_name"
-trap - EXIT
-
 # --- --help also picks up a new template file with no code change ---
-
-trap 'rm -f "$real_templates_dir/$fixture_template_name"' EXIT
-
-touch "$real_templates_dir/$fixture_template_name"
 
 run_spawn --help
 
@@ -218,40 +215,17 @@ case "$spawn_output" in
 *) echo "FAIL: pj-sbx-spawn --help lists a newly-added sandbox/templates/ file with no code change (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
-rm -f "$real_templates_dir/$fixture_template_name"
-trap - EXIT
+rm -f "$fixture_templates_dir/$fixture_template_name"
 
 # --- local templates merge into --base list/--help, tagged (issue 009) ---
-#
-# Deliberately does not assume $DOTFILES_HOME/local/sandbox/templates/
-# doesn't already exist on this machine (issue 011 populates it for real
-# with a `webtools` template) -- only ever adds/removes this test's own
-# two fixture files, and only removes the directories it created itself,
-# so a developer's real local templates are never at risk from this test.
 
-real_local_templates_dir="$DOTFILES_HOME/local/sandbox/templates"
-real_local_sandbox_dir="$DOTFILES_HOME/local/sandbox"
 fixture_local_only_name="__pj_sbx_spawn_test_fixture_local_only__"
 fixture_collision_name="__pj_sbx_spawn_test_fixture_collision__"
 
-preexisting_local_templates_dir=0
-[ -d "$real_local_templates_dir" ] && preexisting_local_templates_dir=1
-preexisting_local_sandbox_dir=0
-[ -d "$real_local_sandbox_dir" ] && preexisting_local_sandbox_dir=1
-
-cleanup_local_fixtures() {
-	rm -f "$real_local_templates_dir/$fixture_local_only_name" "$real_local_templates_dir/$fixture_collision_name"
-	rm -f "$real_templates_dir/$fixture_collision_name"
-	[ "$preexisting_local_templates_dir" -eq 0 ] && rmdir "$real_local_templates_dir" 2>/dev/null
-	[ "$preexisting_local_sandbox_dir" -eq 0 ] && rmdir "$real_local_sandbox_dir" 2>/dev/null
-	true
-}
-trap cleanup_local_fixtures EXIT
-
-mkdir -p "$real_local_templates_dir"
-touch "$real_local_templates_dir/$fixture_local_only_name"
-touch "$real_templates_dir/$fixture_collision_name"
-touch "$real_local_templates_dir/$fixture_collision_name"
+mkdir -p "$fixture_local_templates_dir"
+touch "$fixture_local_templates_dir/$fixture_local_only_name"
+touch "$fixture_templates_dir/$fixture_collision_name"
+touch "$fixture_local_templates_dir/$fixture_collision_name"
 
 run_spawn --base list
 
@@ -272,38 +246,27 @@ case "$spawn_output" in
 *) echo "FAIL: pj-sbx-spawn --help tags a local-only template name '(local)' (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
-cleanup_local_fixtures
-trap - EXIT
+rm -rf "$fixture_local_templates_dir"
+rm -f "$fixture_templates_dir/$fixture_collision_name"
 
-# --- a nonexistent local/sandbox/templates/ doesn't break --base list/--help ---
-#
-# Checked dynamically (never forced by mkdir/rmdir here) since this
-# directory legitimately may already exist and hold a developer's real
-# local templates (issue 011's `webtools`, or others) -- unlike the
-# fixture block above, this test must never create or remove it itself.
-# The equivalent case with a guaranteed-absent directory is already
-# covered at the unit level in base_template_test.sh.
+# --- a nonexistent local templates directory doesn't break --base list/--help ---
 
-if [ ! -e "$real_local_templates_dir" ]; then
-	run_spawn --base list
+run_spawn --base list
 
-	if [ "$spawn_rc" -eq 0 ]; then
-		echo "PASS: pj-sbx-spawn --base list exits 0 when local/sandbox/templates/ doesn't exist"
-	else
-		echo "FAIL: pj-sbx-spawn --base list exits 0 when local/sandbox/templates/ doesn't exist (got exit $spawn_rc, output: $spawn_output)"
-		failures=$((failures + 1))
-	fi
-
-	run_spawn --help
-
-	if [ "$spawn_rc" -eq 0 ]; then
-		echo "PASS: pj-sbx-spawn --help exits 0 when local/sandbox/templates/ doesn't exist"
-	else
-		echo "FAIL: pj-sbx-spawn --help exits 0 when local/sandbox/templates/ doesn't exist (got exit $spawn_rc, output: $spawn_output)"
-		failures=$((failures + 1))
-	fi
+if [ "$spawn_rc" -eq 0 ]; then
+	echo "PASS: pj-sbx-spawn --base list exits 0 when local/sandbox/templates/ doesn't exist"
 else
-	echo "SKIP: local/sandbox/templates/ already exists on this machine -- absent-directory case covered at the unit level instead"
+	echo "FAIL: pj-sbx-spawn --base list exits 0 when local/sandbox/templates/ doesn't exist (got exit $spawn_rc, output: $spawn_output)"
+	failures=$((failures + 1))
+fi
+
+run_spawn --help
+
+if [ "$spawn_rc" -eq 0 ]; then
+	echo "PASS: pj-sbx-spawn --help exits 0 when local/sandbox/templates/ doesn't exist"
+else
+	echo "FAIL: pj-sbx-spawn --help exits 0 when local/sandbox/templates/ doesn't exist (got exit $spawn_rc, output: $spawn_output)"
+	failures=$((failures + 1))
 fi
 
 # --- --help / -h (issue 007) ---
@@ -376,7 +339,7 @@ rm -rf "$fixture_repo" "$sandbox_worktree_root"
 LIMA_START_RC=42
 fixture_root="$(mktemp -d)"
 fixture_root="$(cd -P "$fixture_root" && pwd)"
-trap 'rm -rf "$fixture_root"' EXIT
+trap 'rm -rf "$fixture_root" "$fixture_templates_root"' EXIT
 
 stub_bin="$fixture_root/stub-bin"
 mkdir -p "$stub_bin"
@@ -522,7 +485,107 @@ assert_contains "$spawn_output" "unrecognized template 'bogus-from-file' (from $
 	"spawn's bad-name-from-file error names the file as the source"
 assert_not_ok "spawn creates no branch for a bad name from .pj/sandbox-template" git -C "$no_origin" rev-parse --verify --quiet refs/heads/bad-file-task
 
-rm -rf "$fixture_root"
+# --- template names that could escape the templates directories are refused ---
+#
+# The name can come from a cloned repo's .pj/sandbox-template, and a template
+# can copy host files into the guest or mount host paths. `..` and
+# `../templates/none` both exist relative to the fixture templates directory,
+# so these are refused for their shape, not for failing to resolve.
+
+for traversal_name in ../../agents .. ../templates/none .hidden; do
+	printf '%s\n' "$traversal_name" > "$no_origin/.pj/sandbox-template"
+	run_spawn_in "$no_origin" traversal-task
+	assert_exit_code 1 "$spawn_rc" "spawn refuses the template name '$traversal_name' from .pj/sandbox-template"
+	assert_contains "$spawn_output" "invalid template name '$traversal_name'" \
+		"spawn's error for '$traversal_name' says the template name is invalid"
+	assert_contains "$spawn_output" "(from $no_origin/.pj/sandbox-template)" \
+		"spawn's error for '$traversal_name' names the file it came from"
+	assert_not_ok "spawn creates no branch for the template name '$traversal_name'" \
+		git -C "$no_origin" rev-parse --verify --quiet refs/heads/traversal-task
+done
+
+run_spawn_in "$no_origin" traversal-task --template ../templates/none
+assert_exit_code 1 "$spawn_rc" "spawn refuses a --template value containing '/'"
+assert_contains "$spawn_output" "invalid template name '../templates/none' (from --template)" \
+	"spawn's error names --template as the source"
+rm -f "$no_origin/.pj/sandbox-template"
+
+# --- a refused worktree path leaves no .worktree record behind ---
+
+mkdir -p "$fixture_root/no-origin-worktree-stray-task"
+run_spawn_in "$no_origin" stray-task --template none
+assert_exit_code 1 "$spawn_rc" "spawn refuses a worktree path that exists but isn't a worktree"
+assert_not_ok "a refused spawn writes no .worktree record" \
+	test -e "$fixture_root/sandbox-root/no-origin/lima-configs/stray-task.worktree"
+
+# --- credentials: withheld by default, forwarded only with --with-creds ---
+#
+# These run spawn to the end, so `limactl start` succeeds here, `ssh` saves the
+# guest bootstrap it is piped instead of running it, and `gh` logs every call
+# and answers `gh auth token` with a fake token. HOME and both ssh config files
+# point into the fixture.
+
+full_stub_bin="$fixture_root/full-stub-bin"
+mkdir -p "$full_stub_bin" "$fixture_root/home"
+fake_gh_token="ghp_fixture_token_not_real"
+printf 'Host lima-fixture\n  Hostname 127.0.0.1\n' > "$fixture_root/lima-ssh-config"
+
+cat > "$full_stub_bin/limactl" <<STUB
+#!/bin/sh
+[ "\${1:-}" = ls ] && echo "$fixture_root/lima-ssh-config"
+exit 0
+STUB
+cat > "$full_stub_bin/ssh" <<STUB
+#!/bin/sh
+cat > "$fixture_root/bootstrap"
+STUB
+cat > "$full_stub_bin/gh" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$fixture_root/gh-calls"
+[ "\$*" = "auth token" ] && echo "$fake_gh_token"
+exit 0
+STUB
+chmod +x "$full_stub_bin/limactl" "$full_stub_bin/ssh" "$full_stub_bin/gh"
+
+# run_spawn_full TASK ARGS... -- spawn TASK in no_origin all the way through.
+run_spawn_full() {
+	rm -f "$fixture_root/bootstrap" "$fixture_root/gh-calls"
+	if spawn_output="$(cd "$no_origin" && PATH="$full_stub_bin:$PATH" HOME="$fixture_root/home" \
+		AWS_PROFILE=fixture-aws-profile \
+		SANDBOX_WORKTREE_ROOT="$fixture_root/sandbox-root" \
+		SANDBOX_SSH_INCLUDE_FILE="$fixture_root/ssh-include" \
+		SANDBOX_SSH_CONFIG_FILE="$fixture_root/ssh-config" \
+		"$SPAWN" "$@" 2>&1)"; then
+		spawn_rc=0
+	else
+		spawn_rc=$?
+	fi
+	vm_config_text="$(cat "$fixture_root/sandbox-root/no-origin/lima-configs/$1.yaml" 2>/dev/null || true)"
+	bootstrap_text="$(cat "$fixture_root/bootstrap" 2>/dev/null || true)"
+	gh_calls="$(cat "$fixture_root/gh-calls" 2>/dev/null || true)"
+}
+
+for creds_args in "" "--no-creds"; do
+	label="spawn${creds_args:+ $creds_args}"
+	run_spawn_full "creds-default${creds_args:+-legacy}-task" --template none $creds_args
+	assert_exit_code 0 "$spawn_rc" "$label runs to the end against the stubs"
+	assert_not_contains "$gh_calls" "auth token" "$label never calls 'gh auth token'"
+	assert_contains "$bootstrap_text" "gh_token_in=''" "$label hands the guest bootstrap an empty gh token"
+	assert_not_contains "$bootstrap_text" "$fake_gh_token" "$label puts no gh token anywhere in the guest bootstrap"
+	assert_not_contains "$vm_config_text" 'location: "~/.config/gh"' "$label leaves the ~/.config/gh mount out of the Lima config"
+	assert_not_contains "$vm_config_text" 'location: "~/.aws"' "$label leaves the ~/.aws mount out of the Lima config"
+	assert_not_contains "$vm_config_text" "fixture-aws-profile" "$label doesn't pass AWS_PROFILE through"
+done
+
+run_spawn_full creds-opt-in-task --template none --with-creds
+assert_exit_code 0 "$spawn_rc" "spawn --with-creds runs to the end against the stubs"
+assert_contains "$gh_calls" "auth token" "spawn --with-creds asks gh for the host's token"
+assert_contains "$bootstrap_text" "gh_token_in='$fake_gh_token'" "spawn --with-creds forwards the gh token to the guest bootstrap"
+assert_contains "$vm_config_text" 'location: "~/.config/gh"' "spawn --with-creds mounts ~/.config/gh"
+assert_contains "$vm_config_text" 'location: "~/.aws"' "spawn --with-creds mounts ~/.aws"
+assert_contains "$vm_config_text" 'AWS_PROFILE: "fixture-aws-profile"' "spawn --with-creds passes AWS_PROFILE through"
+
+rm -rf "$fixture_root" "$fixture_templates_root"
 trap - EXIT
 
 # No real VM boots here, so this checks the source: `limactl start` must pass
