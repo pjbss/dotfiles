@@ -33,6 +33,12 @@ assert_eq "" "$(printf '%s\n' "$out" | grep 'portForwards' || true)" "no --ports
 assert_eq "" "$(printf '%s\n' "$out" | grep '^provision:' || true)" "no base provisioning renders no provision key"
 assert_contains "$out" "minimumLimaVersion: 2.0.0" "the config pins minimumLimaVersion 2.0.0"
 assert_contains "$out" "template:_images/ubuntu-lts" "the config is based on Ubuntu LTS"
+# JetBrains' requirements for a remote-development host (PyCharm via Gateway).
+assert_eq "1" "$(printf '%s\n' "$out" | grep -c '^cpus: 4$')" "the config pins 4 cores"
+assert_eq "1" "$(printf '%s\n' "$out" | grep -c '^memory: "8GiB"$')" "the config sets 8GiB of memory"
+CORE_PROVISION="$PJ_SANDBOX_DIR/lima/core-provision.yaml"
+assert_contains "$(cat "$CORE_PROVISION")" "mkswap /swapfile" "the core provision step makes a swapfile"
+assert_contains "$(cat "$CORE_PROVISION")" "/swapfile none swap sw 0 0" "the core provision step keeps the swapfile across reboots"
 
 # --- port forwards ---
 

@@ -142,7 +142,8 @@ rather than a mount. A template with a `mounts.yaml` is refused before
 ## Agent profiles
 
 The core never names an agent. Each one is a directory under `profiles/`
-(the defaults are `claude`, `copilot` and `gh`) holding:
+(the defaults are `claude`, `copilot` and `gh`, plus the opt-in `jetbrains`)
+holding:
 
 - `provision.sh`, run as root at provision time
 - `allowlist`, one host pattern per line, optionally followed by methods and
@@ -159,10 +160,12 @@ The core never names an agent. Each one is a directory under `profiles/`
   github.com credential helper at `$GH_TOKEN`)
 - optionally an empty `unbrokered` file, for an agent the proxy can't broker
   for (see "Credential injection")
+- optionally an empty `opt-in` file, which leaves the profile out of spawn's
+  default
 
-`spawn --agent gh,claude` picks profiles; with no `--agent`, every profile is
-picked. An unknown name is refused before `limactl` is called, with the valid
-names listed. The rendered `provision:` block is `lima/core-provision.yaml`,
+`spawn --agent gh,claude` picks profiles; with no `--agent`, every profile
+without an `opt-in` file is picked. An unknown name is refused before
+`limactl` is called, with the valid names listed. The rendered `provision:` block is `lima/core-provision.yaml`,
 then each chosen profile's `provision.sh`, then the `--base` template. The
 chosen profiles' allowlists (comments and repeats dropped) and the brokered
 ones' inject rules (one JSON array) are merged into
@@ -202,6 +205,21 @@ starts from that profile don't hang on `exec zsh -l`. Each chosen profile's
 `post-bootstrap.sh` is then piped to `sh -s` in the guest the same way. Neither ssh call puts
 a value in argv, and no credential is exported in the guest. If the bootstrap
 fails, spawn fails and writes no record.
+
+### PyCharm (JetBrains Gateway)
+
+Every VM meets JetBrains' requirements for a remote-development host: Ubuntu
+LTS, 4 cores, 8 GiB of RAM, a 2 GiB swapfile, and stock OpenSSH with sftp.
+Gateway downloads the IDE backend into the guest when it first connects, so
+spawn with the opt-in `jetbrains` profile, which allows JetBrains' download
+and plugin hosts:
+
+    pj-sandbox spawn <task> --base none --agent claude,copilot,gh,jetbrains
+
+Then connect Gateway to the task's ssh host from the include file. Without
+`jetbrains`, the download is denied. Gateway's option to upload the
+installer from the client over sftp still works, but plugins and updates
+don't.
 
 ## Egress policy
 

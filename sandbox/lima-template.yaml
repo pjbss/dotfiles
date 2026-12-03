@@ -64,7 +64,11 @@ minimumLimaVersion: 2.0.0
 base:
 - template:_images/ubuntu-lts
 
-memory: "6GiB"
+# JetBrains' requirements for a remote-development host (PyCharm via Gateway
+# over SSH): 4 cores and 8 GB of RAM, 3 GB of it free for the IDE backend.
+# Don't trim these below that.
+cpus: 4
+memory: "8GiB"
 
 # No Lima-managed containerd/nerdctl: containers come from Docker, installed
 # in the system provision step below, and nothing uses nerdctl. Lima's default
@@ -194,6 +198,16 @@ provision:
 
     npm_prefix="$(npm config get prefix)"
     chown -R {{.User}}:"$(id -gn {{.User}})" "$npm_prefix/lib/node_modules" "$npm_prefix/bin" 2>/dev/null || true
+
+    # Swap, which JetBrains recommends for a remote-development host and
+    # Ubuntu's cloud image doesn't have.
+    if [ ! -f /swapfile ]; then
+      fallocate -l 2G /swapfile
+      chmod 600 /swapfile
+      mkswap /swapfile
+    fi
+    swapon --show=NAME --noheadings | grep -qx /swapfile || swapon /swapfile
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 # The gh-stack extension, for pj-run-issues' stack mode (one gh stack branch
 # per planned layer). gh extensions install per user, under
 # ~/.local/share/gh/extensions, hence a `mode: user` step after the system one

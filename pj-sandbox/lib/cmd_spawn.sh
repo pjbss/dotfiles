@@ -15,11 +15,12 @@
 # --base names a template from templates/ or local/pj-sandbox/templates/
 # (lib/base_template.sh); its provisioning and copied-in files are rendered
 # into the Lima config, and one that asks for host mounts is refused.
-# --agent picks agent profiles from profiles/ (lib/profiles.sh), every one by
-# default. The core provision step (lima/core-provision.yaml) and each chosen
-# profile's provision.sh are rendered ahead of the base template, their
-# allowlists and inject rules are merged into <state dir>/<task>/policy/ for
-# the proxy, and their post-bootstrap.sh scripts run after the bootstrap. A
+# --agent picks agent profiles from profiles/ (lib/profiles.sh), by default
+# every one without an `opt-in` file. The core provision step
+# (lima/core-provision.yaml) and each chosen profile's provision.sh are
+# rendered ahead of the base template, their allowlists and inject rules
+# are merged into <state dir>/<task>/policy/ for the proxy, and their
+# post-bootstrap.sh scripts run after the bootstrap. A
 # directory template's `allowlist` and the repo's
 # <git common dir>/pj-sandbox/allowlist are merged in after the profiles'.
 # Once the VM is up, spawn starts the task's egress proxy (lib/proxy.sh) in
@@ -124,7 +125,7 @@ cmd_spawn() {
 	from=""
 	egress_mode=deny
 	no_creds=no
-	agents_csv="$(pj_sandbox_profile_names "$PJ_SANDBOX_PROFILES_DIR" | paste -sd , -)"
+	agents_csv="$(pj_sandbox_profile_default_names "$PJ_SANDBOX_PROFILES_DIR" | paste -sd , -)"
 	while [ "$#" -gt 0 ]; do
 		case "$1" in
 			--base | --ports | --from | --agent | --egress)

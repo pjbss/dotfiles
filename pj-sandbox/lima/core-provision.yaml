@@ -1,12 +1,12 @@
 # core-provision.yaml
 #
 # The provision step every pj-sandbox VM gets, whatever its agent profiles:
-# Docker, Node/npm (which the npm-installed profiles need) and git-lfs.
+# Docker, Node/npm (which the npm-installed profiles need), git-lfs and swap.
 # Ported from the provision: block of sandbox/lima-template.yaml, minus the
 # agent CLIs, which moved into pj-sandbox/profiles/<name>/provision.sh. spawn
 # renders it ahead of the profiles' steps. Raw provision list items, so it
-# must stay at column 0. Every install is guarded by `command -v`, so a
-# re-boot is a cheap no-op.
+# must stay at column 0. Every step is guarded (`command -v`, or a check for
+# the swapfile), so a re-boot is a cheap no-op.
 - mode: system
   script: |
     #!/bin/sh
@@ -26,3 +26,13 @@
       apt-get install -y git-lfs
     fi
     git lfs install --system
+
+    # Swap, which JetBrains recommends for a remote-development host and
+    # Ubuntu's cloud image doesn't have.
+    if [ ! -f /swapfile ]; then
+      fallocate -l 2G /swapfile
+      chmod 600 /swapfile
+      mkswap /swapfile
+    fi
+    swapon --show=NAME --noheadings | grep -qx /swapfile || swapon /swapfile
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab

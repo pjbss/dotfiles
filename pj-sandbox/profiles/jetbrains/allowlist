@@ -1,0 +1,13 @@
+# jetbrains profile: the hosts PyCharm and other JetBrains IDEs need when
+# Gateway runs their backend in the guest over SSH. Opt-in (see the opt-in
+# file), so it's only allowed when spawn's --agent names it. One host pattern
+# per line (exact or *.suffix), optionally followed by methods and a path
+# prefix. Hand-curated; observe-mode logs refine it.
+# Release lookup and the IDE backend download.
+data.services.jetbrains.com
+download.jetbrains.com
+download-cdn.jetbrains.com
+cache-redirector.jetbrains.com
+# Plugins and their downloads.
+plugins.jetbrains.com
+downloads.marketplace.jetbrains.com

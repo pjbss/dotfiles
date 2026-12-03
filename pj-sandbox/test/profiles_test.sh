@@ -81,12 +81,33 @@ entries() { grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" || true; }
 
 # --- the default profiles exist and are complete ---
 
-assert_eq "$(printf '%s\n' claude copilot gh)" "$(ls -1 "$PROFILES")" "the default profiles are claude, copilot and gh"
+assert_eq "$(printf '%s\n' claude copilot gh jetbrains)" "$(ls -1 "$PROFILES")" "the profiles are claude, copilot, gh and jetbrains"
 for p in claude copilot gh; do
 	for f in provision.sh allowlist inject.json guest-env; do
 		assert_ok "profiles/$p has $f" test -s "$PROFILES/$p/$f"
 	done
 done
+
+# jetbrains is opt-in: it widens egress for PyCharm via Gateway, so a spawn
+# only gets it when --agent names it. It brokers nothing.
+for f in provision.sh allowlist guest-env; do
+	assert_ok "profiles/jetbrains has $f" test -s "$PROFILES/jetbrains/$f"
+done
+assert_ok "profiles/jetbrains has an opt-in marker" test -e "$PROFILES/jetbrains/opt-in"
+assert_ok "profiles/jetbrains has no inject.json" test ! -e "$PROFILES/jetbrains/inject.json"
+for p in claude copilot gh; do
+	assert_ok "profiles/$p isn't opt-in" test ! -e "$PROFILES/$p/opt-in"
+done
+assert_contains "$(entries "$PROFILES/jetbrains/allowlist")" "download.jetbrains.com" "jetbrains' allowlist has the backend download host"
+
+# --- pj_sandbox_profile_default_names skips opt-in profiles ---
+
+optdir="$fixture/optprofiles"
+mkdir -p "$optdir/alpha" "$optdir/beta" "$optdir/gamma"
+: > "$optdir/beta/opt-in"
+names() { sh -c '. "$1/lib/profiles.sh"; "$2" "$3"' sh "$PJ_SANDBOX_DIR" "$1" "$optdir"; }
+assert_eq "$(printf '%s\n' alpha beta gamma)" "$(names pj_sandbox_profile_names)" "profile names include opt-in profiles"
+assert_eq "$(printf '%s\n' alpha gamma)" "$(names pj_sandbox_profile_default_names)" "default profile names skip opt-in profiles"
 
 # --- --agent gh,claude ---
 
@@ -137,11 +158,21 @@ rm -f "$STUB_DIR"/ssh-stdin-*
 # --- the default is every profile ---
 
 "$CLI" spawn all --base none >/dev/null 2>&1
-assert_eq "agents=claude,copilot,gh" "$(grep '^agents=' "$STATE_DIR/all/meta")" "with no --agent every profile is selected"
+assert_eq "agents=claude,copilot,gh" "$(grep '^agents=' "$STATE_DIR/all/meta")" "with no --agent every profile but the opt-in ones is selected"
+assert_not_contains "$(cat "$STATE_DIR/all/policy/allowlist")" "jetbrains.com" "the default spawn doesn't allow jetbrains' hosts"
 rendered="$(cat "$STUB_DIR/rendered.yaml")"
 for p in claude copilot gh; do
 	assert_contains "$rendered" "$(indented "$PROFILES/$p/provision.sh")" "the default renders $p's provision.sh"
 done
+rm -f "$STUB_DIR"/ssh-stdin-*
+
+# --- an opt-in profile is selected when --agent names it ---
+
+if out="$("$CLI" spawn ide --base none --agent gh,jetbrains 2>&1)"; then rc=0; else rc=$?; fi
+assert_exit_code 0 "$rc" "spawn --agent gh,jetbrains exits 0 (output: $out)"
+assert_eq "agents=gh,jetbrains" "$(grep '^agents=' "$STATE_DIR/ide/meta")" "the record holds agents=gh,jetbrains"
+assert_eq "$({ entries "$PROFILES/gh/allowlist"; entries "$PROFILES/jetbrains/allowlist"; } | awk '!seen[$0]++')" \
+	"$(cat "$STATE_DIR/ide/policy/allowlist")" "--agent gh,jetbrains writes gh's then jetbrains' allowlist"
 rm -f "$STUB_DIR"/ssh-stdin-*
 
 # --- --agent gh runs no post-bootstrap ---
@@ -169,7 +200,7 @@ rm -f "$STUB_DIR"/ssh-stdin-*
 for agents in bogus gh,bogus "" gh, ,gh "gh,,claude" ../gh; do
 	if out="$("$CLI" spawn bad --base none --agent "$agents" 2>&1)"; then rc=0; else rc=$?; fi
 	assert_exit_code 1 "$rc" "--agent '$agents' exits 1"
-	assert_contains "$out" "$(printf 'Available --agent names:\n  claude\n  copilot\n  gh')" "--agent '$agents' lists the valid profiles"
+	assert_contains "$out" "$(printf 'Available --agent names:\n  claude\n  copilot\n  gh\n  jetbrains')" "--agent '$agents' lists the valid profiles"
 done
 out="$("$CLI" spawn bad --base none --agent gh,bogus 2>&1 || true)"
 assert_contains "$out" "unknown agent profile 'bogus'" "the unknown name is named"
@@ -184,7 +215,7 @@ assert_contains "$("$CLI" spawn --help 2>&1)" "--agent" "spawn --help mentions -
 # bundle update-ca-certificates rebuilds with it.
 GUEST_CA=/usr/local/share/ca-certificates/pjsb.crt
 GUEST_BUNDLE=/etc/ssl/certs/ca-certificates.crt
-for p in claude copilot gh; do
+for p in claude copilot gh jetbrains; do
 	lines="$(entries "$PROFILES/$p/guest-env")"
 	assert_ok "profiles/$p/guest-env has at least one KEY=value line" test -n "$lines"
 	while IFS= read -r line; do

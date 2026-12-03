@@ -16,7 +16,11 @@ minimumLimaVersion: 2.0.0
 base:
 - template:_images/ubuntu-lts
 
-memory: "6GiB"
+# JetBrains' requirements for a remote-development host (PyCharm via Gateway
+# over SSH): 4 cores and 8 GB of RAM, 3 GB of it free for the IDE backend.
+# Don't trim these below that.
+cpus: 4
+memory: "8GiB"
 
 ssh:
   localPort: __PJ_SANDBOX_SSH_PORT__

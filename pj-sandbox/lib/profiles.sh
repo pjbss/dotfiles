@@ -15,6 +15,8 @@
 #   unbrokered         optional, empty; marks an agent the proxy can't broker
 #                      for (pj-sandbox/docs/spike-ca.md), so its real token is
 #                      put in the guest instead of a placeholder
+#   opt-in             optional, empty; leaves the profile out of spawn's
+#                      default, so it's only selected when --agent names it
 #
 # The core only reads these files. It never names an agent, so adding or
 # dropping one is a new directory, not a code change. Meant to be sourced,
@@ -28,6 +30,16 @@ pj_sandbox_profile_names() {
 	for dir in "$1"/*/; do
 		[ -d "$dir" ] || continue
 		basename "$dir"
+	done
+}
+
+# pj_sandbox_profile_default_names PROFILES_DIR
+#
+# Prints the profiles spawn selects without --agent, one per line, sorted:
+# every profile but those with an `opt-in` file.
+pj_sandbox_profile_default_names() {
+	pj_sandbox_profile_names "$1" | while IFS= read -r name; do
+		[ -e "$1/$name/opt-in" ] || printf '%s\n' "$name"
 	done
 }
 
