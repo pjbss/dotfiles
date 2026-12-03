@@ -644,4 +644,88 @@ if out="$(printf '%s' "$cmd_payload" | PJ_TEST_CMD='echo "cmd-boom"; exit 1' \
 assert_exit_code 0 "$rc" "without PJ_STOP_TESTS a failing PJ_TEST_CMD does nothing"
 assert_eq "" "$out" "without PJ_STOP_TESTS the hook is silent whatever PJ_TEST_CMD says"
 
+# --- a tree already gated green isn't gated again ---
+#
+# The gate counts its own runs in a file outside the repo, so the count never
+# becomes part of the tree being keyed.
+green_repo="$fixture_root/green-repo"
+green_runs="$fixture_root/green-runs"
+mkdir -p "$green_repo"
+git -C "$green_repo" init -q
+git -C "$green_repo" config user.email test@example.com
+git -C "$green_repo" config user.name test
+printf 'test:\n\t@echo run >> "%s"; test ! -f red\n' "$green_runs" > "$green_repo/Makefile"
+echo one > "$green_repo/tracked.txt"
+git -C "$green_repo" add -A
+git -C "$green_repo" commit -q -m init
+green_payload="$(python3 -c '
+import json, sys
+print(json.dumps({"cwd": sys.argv[1]}))' "$green_repo")"
+
+# stop_green -> $rc, $out: one Stop in green_repo. gate_runs: how many times
+# its gate has run so far.
+stop_green() {
+	if out="$(printf '%s' "$green_payload" | PJ_STOP_TESTS=1 "$STOP_TESTS" 2>&1)"; then rc=0; else rc=$?; fi
+}
+gate_runs() { wc -l < "$green_runs" 2>/dev/null | tr -d ' ' || echo 0; }
+
+stop_green
+assert_exit_code 0 "$rc" "a green git project lets the session stop"
+assert_eq "1" "$(gate_runs)" "the first stop runs the gate"
+assert_ok "the green run is recorded in the git dir, not the work tree" \
+	test -s "$green_repo/.git/pj-last-green"
+assert_eq "" "$(git -C "$green_repo" status --porcelain)" "and leaves the tree clean"
+
+stop_green
+assert_exit_code 0 "$rc" "a second stop over an unchanged tree lets the session stop"
+assert_eq "1" "$(gate_runs)" "without running the gate again"
+assert_eq "" "$out" "and silently"
+
+echo two >> "$green_repo/tracked.txt"
+stop_green
+assert_eq "2" "$(gate_runs)" "an edit to a tracked file runs the gate again"
+stop_green
+assert_eq "2" "$(gate_runs)" "and once that tree is green, it isn't run a third time"
+
+git -C "$green_repo" commit -q -am "commit the edit"
+stop_green
+assert_eq "3" "$(gate_runs)" "a new commit runs the gate, even with a clean tree"
+
+echo new > "$green_repo/untracked.txt"
+stop_green
+assert_eq "4" "$(gate_runs)" "a new untracked file runs the gate"
+echo changed > "$green_repo/untracked.txt"
+stop_green
+assert_eq "5" "$(gate_runs)" "and so does a change to an untracked file's content"
+
+if out="$(printf '%s' "$green_payload" | PJ_STOP_TESTS=1 PJ_TEST_CMD='echo other >> "'"$green_runs"'"' \
+	"$STOP_TESTS" 2>&1)"; then rc=0; else rc=$?; fi
+assert_eq "6" "$(gate_runs)" "a different gate command over the same tree runs"
+
+# A gate run from a package below the top still sees a change outside it.
+mkdir -p "$green_repo/pkg"
+pkg_stop() {
+	printf '%s' "$green_payload" | PJ_STOP_TESTS=1 PJ_TEST_CMD='echo pkg >> "'"$green_runs"'"' \
+		PJ_PROJECT_ROOT="$green_repo/pkg" "$STOP_TESTS" >/dev/null 2>&1 || true
+}
+pkg_stop
+pkg_stop
+assert_eq "7" "$(gate_runs)" "a gate in a subdirectory is skipped over an unchanged tree too"
+echo elsewhere > "$green_repo/outside-pkg.txt"
+pkg_stop
+assert_eq "8" "$(gate_runs)" "but runs again for an untracked file outside its directory"
+rm "$green_repo/outside-pkg.txt"
+
+# A red tree is never recorded: the same red tree, stopped twice, is gated
+# twice.
+touch "$green_repo/red"
+stop_green
+assert_exit_code 2 "$rc" "a red tree blocks the stop"
+stop_green
+assert_exit_code 2 "$rc" "and blocks again on the next stop, unchanged"
+assert_eq "10" "$(gate_runs)" "the red tree's gate ran both times"
+rm "$green_repo/red"
+stop_green
+assert_exit_code 0 "$rc" "once fixed, the stop is let through"
+
 assert_report

@@ -19,6 +19,14 @@
 # subprocess (not sourced), so one test's fixtures, shadowed `limactl`/`ssh`
 # functions, and `set -e` can't leak into the next.
 #
+# Files run in parallel, TEST_JOBS at a time (default: one per CPU), because
+# this suite is the gate every unattended stop and every loop iteration waits
+# on, and one file after another it took minutes. Each file's output is
+# captured and printed whole, in path order, once all of them have finished:
+# the same report a serial run gives, never interleaved. TEST_JOBS=1 runs one
+# at a time. A test file therefore keeps its fixtures to itself -- a mktemp
+# directory, never a fixed path, a fixed port, or a write into the repo.
+#
 # Usage: test/run.sh [--help|-h] [PATTERN]
 #
 # PATTERN, if given, is a literal substring filter on the test file path, for
@@ -44,6 +52,14 @@ for arg in "$@"; do
 	esac
 done
 
+jobs="${TEST_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)}"
+case "$jobs" in
+	'' | *[!0-9]* | 0)
+		echo "test/run.sh: TEST_JOBS must be a positive whole number, got '$jobs'" >&2
+		exit 1
+		;;
+esac
+
 cd "$DOTFILES_HOME"
 
 test_files="$(find sandbox/test zsh/modules/test agents/test -type f -name '*_test.sh' 2>/dev/null || true)"
@@ -58,6 +74,25 @@ if [ -z "$test_files" ]; then
 	exit 1
 fi
 
+results="$(mktemp -d)"
+trap 'rm -rf "$results"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# One `sh -c` per file, TEST_JOBS at a time. Each writes the file's output to
+# RESULTS/NAME.out and its exit status to RESULTS/NAME.rc, NAME being the path
+# with its slashes flattened, and always exits 0 itself, so xargs carries on
+# whatever an earlier file did. stdin is /dev/null, so no test can sit waiting
+# on a terminal nobody is watching.
+printf '%s\n' "$test_files" | xargs -I {} -P "$jobs" sh -c '
+	name="$(printf "%s" "$1" | tr / _)"
+	if bash "$1" >"$2/$name.out" 2>&1 </dev/null; then
+		echo 0 >"$2/$name.rc"
+	else
+		echo "$?" >"$2/$name.rc"
+	fi
+' _ {} "$results"
+
 total=0
 failed=0
 failed_files=""
@@ -66,9 +101,11 @@ for test_file in $test_files; do
 	total=$((total + 1))
 	printf '\n=== %s ===\n' "$test_file"
 
-	if bash "$test_file"; then
-		:
-	else
+	name="$(printf '%s' "$test_file" | tr / _)"
+	cat "$results/$name.out" 2>/dev/null || true
+
+	# A missing .rc -- the file never ran to the end -- counts as a failure.
+	if [ "$(cat "$results/$name.rc" 2>/dev/null || true)" != 0 ]; then
 		failed=$((failed + 1))
 		failed_files="$failed_files $test_file"
 	fi

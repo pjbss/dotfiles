@@ -22,15 +22,24 @@
 #
 # Echoes an issue file's zero-padded number (the `NNN` of `NNN-slug.md`), or
 # nothing if the basename isn't shaped like an issue file.
+#
+# Matched with a shell pattern rather than basename and sed: the scan calls it
+# for every file in issues/, and the loop scans on every iteration.
 pj_issues_number() {
-	basename "$1" | sed -n 's/^\([0-9][0-9][0-9]\)-.*\.md$/\1/p'
+	pn_base="${1##*/}"
+	case "$pn_base" in
+		[0-9][0-9][0-9]-*.md) printf '%s\n' "${pn_base%"${pn_base#???}"}" ;;
+	esac
 }
 
 # pj_issues_is_issue_file FILE
 #
 # True for `NNN-slug.md`, false for a PRD or any other stray markdown.
 pj_issues_is_issue_file() {
-	[ -n "$(pj_issues_number "$1")" ]
+	case "${1##*/}" in
+		[0-9][0-9][0-9]-*.md) return 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 # pj_issues_section FILE HEADING
@@ -50,6 +59,108 @@ pj_issues_section() {
 	grep -qxF "## $2" "$1"
 }
 
+# PJ_ISSUES_FS -- the field separator of pj_issues__records' output: ASCII
+# unit separator, which no issue field contains, and which `read` (unlike a
+# tab) never collapses when a field is empty.
+PJ_ISSUES_FS="$(printf '\037')"
+
+# pj_issues__records FILE... -- one awk pass over every FILE, printing one
+# record per file: PJ_ISSUES_FS-separated fields
+#
+#   path, has-Branch-heading (1/0), branch, plan ref, plan layer,
+#   blockers (space-separated, sorted, unique), has-criteria (1/0),
+#   has-unchecked-criteria (1/0), the `What to build` / `Acceptance criteria`
+#   / `Blocked by` headings present (1/0 each), and a closing `.`
+#
+# The field readers below each answer one of these; validate, which wants all
+# of them for every file, reads them here instead, from one process per tree
+# rather than several per field per file. Each field means exactly what the
+# matching reader prints: a section is the body of its heading's first
+# occurrence, up to the next `## ` heading.
+pj_issues__records() {
+	[ "$#" -gt 0 ] || return 0
+	awk -v fs="$PJ_ISSUES_FS" '
+		function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+		function flush(  i, j, t, list) {
+			# Insertion sort: the blocker lists are a handful long.
+			for (i = 2; i <= nb; i++) {
+				t = b[i]
+				for (j = i - 1; j >= 1 && b[j] > t; j--) b[j + 1] = b[j]
+				b[j + 1] = t
+			}
+			list = ""
+			for (i = 1; i <= nb; i++) list = list (list == "" ? "" : " ") b[i]
+			rec[file] = file fs (("## Branch") in seen) fs branch fs ref fs layer fs list fs \
+				has_ac fs has_unchecked fs (("## What to build") in seen) fs \
+				(("## Acceptance criteria") in seen) fs (("## Blocked by") in seen) fs "."
+		}
+		FNR == 1 {
+			if (file != "") flush()
+			file = FILENAME
+			split("", seen); split("", ended); split("", bseen); nb = 0
+			sec = ""; branch = ""; plan_line = ""; ref = ""; layer = ""
+			has_ac = 0; has_unchecked = 0
+		}
+		# A section ends for good at the next different heading; its own
+		# heading repeated straight after it continues it.
+		/^## / {
+			if ($0 != sec) {
+				if (sec != "") ended[sec] = 1
+				sec = ($0 in ended) ? "" : $0
+			}
+			seen[$0] = 1
+			next
+		}
+		sec == "## Branch" && branch == "" && NF { branch = trim($0) }
+		sec == "## Plan section" && plan_line == "" && NF {
+			plan_line = trim($0)
+			if (match(plan_line, /^`issues\/[^`]*\.md`/)) ref = substr(plan_line, 2, RLENGTH - 2)
+			rest = plan_line
+			while (match(rest, /Layer [0-9]+/)) {
+				layer = substr(rest, RSTART + 6, RLENGTH - 6)
+				rest = substr(rest, RSTART + RLENGTH)
+			}
+		}
+		sec == "## Blocked by" {
+			rest = $0
+			while (match(rest, /issues\/[0-9][0-9][0-9]-[A-Za-z0-9._-]*\.md/)) {
+				name = substr(rest, RSTART + 7, RLENGTH - 7)
+				rest = substr(rest, RSTART + RLENGTH)
+				if (!(name in bseen)) { bseen[name] = 1; b[++nb] = name }
+			}
+		}
+		sec == "## Acceptance criteria" {
+			line = $0
+			if (sub(/^- \[[ x]\] */, "", line) && line != "") has_ac = 1
+			line = $0
+			if (sub(/^- \[ \] */, "", line) && line != "") has_unchecked = 1
+		}
+		# In argument order, and an empty file -- which never reaches
+		# FNR == 1 -- still gets its (all-empty) record.
+		END {
+			if (file != "") flush()
+			for (i = 1; i < ARGC; i++) {
+				if (ARGV[i] in rec) print rec[ARGV[i]]
+				else print ARGV[i] fs 0 fs fs fs fs fs 0 fs 0 fs 0 fs 0 fs 0 fs "."
+			}
+		}
+	' "$@"
+}
+
+# pj_issues__field FILE N -- field N of FILE's pj_issues__records record,
+# printed with a newline unless it is empty. Cut out by parameter expansion,
+# so reading one field costs the one awk and nothing more.
+pj_issues__field() {
+	pf_rest="$(pj_issues__records "$1")"
+	pf_n="$2"
+	while [ "$pf_n" -gt 1 ]; do
+		pf_rest="${pf_rest#*"$PJ_ISSUES_FS"}"
+		pf_n=$((pf_n - 1))
+	done
+	pf_value="${pf_rest%%"$PJ_ISSUES_FS"*}"
+	[ -z "$pf_value" ] || printf '%s\n' "$pf_value"
+}
+
 # pj_issues_blockers FILE
 #
 # Echoes one blocker issue *basename* per line (e.g. `003-foo.md`), read from
@@ -61,10 +172,9 @@ pj_issues_section() {
 # contains no such reference, naturally yields no blockers with no special
 # case for it.
 pj_issues_blockers() {
-	pj_issues_section "$1" "Blocked by" 2>/dev/null |
-		grep -o 'issues/[0-9][0-9][0-9]-[A-Za-z0-9._-]*\.md' |
-		sed 's|^issues/||' |
-		sort -u
+	for pb_blocker in $(pj_issues__field "$1" 6); do
+		printf '%s\n' "$pb_blocker"
+	done
 }
 
 # pj_issues_state FILE ISSUES_DIR
@@ -156,19 +266,29 @@ pj_issues_validate_file() {
 	vf_dir="$2"
 	vf_problems=0
 
+	IFS="$PJ_ISSUES_FS" read -r _ _ _ _ _ vf_blockers vf_has_ac vf_has_unchecked \
+		vf_has_build vf_has_ac_heading vf_has_blocked_heading _ <<-EOF
+		$(pj_issues__records "$vf_file")
+	EOF
+
 	for vf_heading in "What to build" "Acceptance criteria" "Blocked by"; do
-		if ! grep -qxF "## $vf_heading" "$vf_file"; then
+		case "$vf_heading" in
+			"What to build") vf_has="$vf_has_build" ;;
+			"Acceptance criteria") vf_has="$vf_has_ac_heading" ;;
+			*) vf_has="$vf_has_blocked_heading" ;;
+		esac
+		if [ "$vf_has" != 1 ]; then
 			echo "$vf_file: missing '## $vf_heading' section"
 			vf_problems=$((vf_problems + 1))
 		fi
 	done
 
-	if [ -z "$(pj_issues_section "$vf_file" "Acceptance criteria" 2>/dev/null | sed -n 's/^- \[[ x]\] *//p')" ]; then
+	if [ "$vf_has_ac" != 1 ]; then
 		echo "$vf_file: no acceptance criteria -- nothing for a reviewer to verify against"
 		vf_problems=$((vf_problems + 1))
 	fi
 
-	for vf_blocker in $(pj_issues_blockers "$vf_file"); do
+	for vf_blocker in $vf_blockers; do
 		if [ ! -f "$vf_dir/$vf_blocker" ] && [ ! -f "$vf_dir/done/$vf_blocker" ]; then
 			echo "$vf_file: blocked by 'issues/$vf_blocker', which doesn't exist"
 			vf_problems=$((vf_problems + 1))
@@ -182,8 +302,7 @@ pj_issues_validate_file() {
 
 	case "$vf_file" in
 		"$vf_dir"/done/*)
-			vf_unchecked="$(pj_issues_unchecked_criteria "$vf_file")"
-			if [ -n "$vf_unchecked" ]; then
+			if [ "$vf_has_unchecked" = 1 ]; then
 				echo "$vf_file: in done/ with unchecked acceptance criteria"
 				vf_problems=$((vf_problems + 1))
 			fi
@@ -216,13 +335,24 @@ pj_issues_find_cycle() {
 		satisfied="$satisfied $(basename "$issue_file")"
 	done
 
+	# `NAME:BLOCKERS` lines, one per open issue, read once rather than on
+	# every pass, and looked up below without forking.
+	fc_table="
+$(pj_issues__records $(pj_issues_scan "$issues_dir") |
+		awk -F "$PJ_ISSUES_FS" '{ n = split($1, p, "/"); print p[n] ":" $6 }')
+"
+
 	while :; do
 		peeled=""
 		still_stuck=""
 
 		for name in $remaining; do
 			blocked=0
-			for blocker in $(pj_issues_blockers "$issues_dir/$name"); do
+			fc_blockers="${fc_table#*"
+$name:"}"
+			fc_blockers="${fc_blockers%%"
+"*}"
+			for blocker in $fc_blockers; do
 				# A blocker naming a file that exists nowhere is an
 				# authoring error, not a cycle -- validate reports it
 				# separately. Ignoring it here keeps this function's
@@ -303,14 +433,13 @@ pj_issues_first_line() {
 
 # pj_issues_branch FILE -- the issue's `## Branch`, or nothing if unstacked.
 pj_issues_branch() {
-	pj_issues_first_line "$1" "Branch"
+	pj_issues__field "$1" 3
 }
 
 # pj_issues_plan_ref FILE -- the plan path its `## Plan section` names, as
 # written (`issues/plan-x.md`), or nothing.
 pj_issues_plan_ref() {
-	pj_issues_first_line "$1" "Plan section" |
-		sed -n 's/^`\(issues\/[^`]*\.md\)`.*/\1/p'
+	pj_issues__field "$1" 4
 }
 
 # pj_issues_plan_file ISSUES_DIR FILE -- the issue's plan as a path under
@@ -323,8 +452,7 @@ pj_issues_plan_file() {
 
 # pj_issues_plan_layer FILE -- the N of its `## Plan section`'s `Layer N`.
 pj_issues_plan_layer() {
-	pj_issues_first_line "$1" "Plan section" |
-		sed -n 's/.*Layer \([0-9][0-9]*\).*/\1/p'
+	pj_issues__field "$1" 5
 }
 
 # pj_issues_branch_blocker BRANCH -- prints the existing branch that stops
@@ -376,28 +504,38 @@ pj_issues_stack_problem() {
 # The loop builds one branch per layer on top of the one below, so any of
 # these going wrong means a stack built in the wrong order or onto the wrong
 # branch -- caught here, before a run starts, rather than halfway through it.
+#
+# Each file is parsed once, by pj_issues__records, and the loops below read
+# those records: the per-field readers would fork several processes per field
+# per file, which made validate the slowest step of starting a stacked run.
 pj_issues_validate_stack() {
 	vs_dir="$1"
 	vs_open="$(pj_issues_scan "$vs_dir")"
 	vs_problems=0
 
+	# shellcheck disable=SC2086 # word-split on purpose, as everywhere here
+	vs_open_recs="$(pj_issues__records $vs_open)"
+
 	vs_stacked=""
-	for vs_file in $vs_open; do
-		if grep -qxF "## Branch" "$vs_file"; then
-			vs_stacked=1
-		fi
-	done
+	while IFS="$PJ_ISSUES_FS" read -r vs_file vs_has_branch _; do
+		[ "$vs_has_branch" != 1 ] || vs_stacked=1
+	done <<-EOF
+		$vs_open_recs
+	EOF
 	[ -n "$vs_stacked" ] || return 0
+
+	# shellcheck disable=SC2046
+	vs_done_recs="$(pj_issues__records $(pj_issues_scan_done "$vs_dir"))"
 
 	# Every open issue is a layer of one plan, and the plan exists.
 	vs_plan=""
 	vs_plan_first=""
-	for vs_file in $vs_open; do
-		if [ -z "$(pj_issues_branch "$vs_file")" ]; then
+	while IFS="$PJ_ISSUES_FS" read -r vs_file _ vs_branch vs_ref _; do
+		[ -n "$vs_file" ] || continue
+		if [ -z "$vs_branch" ]; then
 			pj_issues_stack_problem "$vs_file: no '## Branch' -- once any open issue is a stack layer, every open issue must be one"
 		fi
 
-		vs_ref="$(pj_issues_plan_ref "$vs_file")"
 		if [ -z "$vs_ref" ]; then
 			pj_issues_stack_problem "$vs_file: no '## Plan section' naming its plan and layer"
 		elif [ -z "$vs_plan" ]; then
@@ -406,12 +544,14 @@ pj_issues_validate_stack() {
 		elif [ "$vs_ref" != "$vs_plan" ]; then
 			pj_issues_stack_problem "$vs_file: names plan '$vs_ref', but $vs_plan_first names '$vs_plan' -- a stack has one plan"
 		fi
-	done
+	done <<-EOF
+		$vs_open_recs
+	EOF
 
 	vs_plan_file=""
 	if [ -n "$vs_plan" ]; then
-		if [ -f "$(pj_issues_plan_file "$vs_dir" "$vs_plan_first")" ]; then
-			vs_plan_file="$(pj_issues_plan_file "$vs_dir" "$vs_plan_first")"
+		if [ -f "$vs_dir/${vs_plan#issues/}" ]; then
+			vs_plan_file="$vs_dir/${vs_plan#issues/}"
 		else
 			pj_issues_stack_problem "$vs_plan_first: plan '$vs_plan' doesn't exist"
 		fi
@@ -420,47 +560,51 @@ pj_issues_validate_stack() {
 	# Branch names are unique across the plan's issues, open and done, in
 	# issue-number order: a done layer's branch already exists in git, so a
 	# new layer reusing its name would collide with it.
-	vs_members=""
-	for vs_file in $vs_open $(pj_issues_scan_done "$vs_dir"); do
-		if [ -n "$vs_plan" ] && [ "$(pj_issues_plan_ref "$vs_file")" = "$vs_plan" ]; then
-			vs_members="$vs_members $vs_file"
-		fi
-	done
-	vs_members="$(for vs_file in $vs_members; do echo "$(basename "$vs_file") $vs_file"; done | sort | cut -d' ' -f2)"
+	vs_members="$(printf '%s\n%s\n' "$vs_open_recs" "$vs_done_recs" |
+		awk -F "$PJ_ISSUES_FS" -v plan="$vs_plan" '
+			plan != "" && $4 == plan { n = split($1, p, "/"); print p[n] FS $1 FS $3 }
+		' | sort)"
 
-	vs_seen=""
-	for vs_file in $vs_members; do
-		vs_branch="$(pj_issues_branch "$vs_file")"
+	vs_seen="
+"
+	while IFS="$PJ_ISSUES_FS" read -r _ vs_file vs_branch; do
 		[ -n "$vs_branch" ] || continue
-		vs_other="$(printf '%s\n' "$vs_seen" | awk -v b="$vs_branch" '$1 == b { print $2; exit }')"
-		if [ -n "$vs_other" ]; then
-			pj_issues_stack_problem "$vs_file: branch '$vs_branch' is also used by $vs_other -- branch names must be unique"
-		fi
-		vs_seen="$vs_seen
-$vs_branch $vs_file"
-	done
+		case "$vs_seen" in
+			*"
+$vs_branch "*)
+				vs_other="${vs_seen#*"
+$vs_branch "}"
+				pj_issues_stack_problem "$vs_file: branch '$vs_branch' is also used by ${vs_other%%"
+"*} -- branch names must be unique"
+				;;
+		esac
+		vs_seen="$vs_seen$vs_branch $vs_file
+"
+	done <<-EOF
+		$vs_members
+	EOF
 
 	# A layer branch git can't create would stop a run part-way, inside a gh
 	# call, after the layers below it were already built.
 	if git rev-parse --git-dir >/dev/null 2>&1; then
-		for vs_file in $vs_open; do
-			vs_branch="$(pj_issues_branch "$vs_file")"
+		while IFS="$PJ_ISSUES_FS" read -r vs_file _ vs_branch _; do
 			[ -n "$vs_branch" ] || continue
 			git show-ref --verify --quiet "refs/heads/$vs_branch" && continue
 			if vs_blocker="$(pj_issues_branch_blocker "$vs_branch")"; then
 				pj_issues_stack_problem "$vs_file: branch '$vs_branch' can't be created while a branch named '$vs_blocker' exists -- git stores branches as paths. Change the plan's branch prefix (e.g. to '$vs_blocker-stack/') and each issue's '## Branch' to match"
 			fi
-		done
+		done <<-EOF
+			$vs_open_recs
+		EOF
 	fi
 
 	# Open issues follow the plan's layer order and match its Stack rows. Done
 	# issues are left out: a plan replaced in place has new rows that the
 	# previous stack's done issues no longer match, and that's not an error.
 	vs_prev_layer=""
-	for vs_file in $vs_open; do
-		[ "$(pj_issues_plan_ref "$vs_file")" = "$vs_plan" ] || continue
-		vs_branch="$(pj_issues_branch "$vs_file")"
-		vs_layer="$(pj_issues_plan_layer "$vs_file")"
+	while IFS="$PJ_ISSUES_FS" read -r vs_file _ vs_branch vs_ref vs_layer _; do
+		[ -n "$vs_file" ] || continue
+		[ "$vs_ref" = "$vs_plan" ] || continue
 		if [ -z "$vs_layer" ]; then
 			pj_issues_stack_problem "$vs_file: '## Plan section' names no 'Layer N'"
 			continue
@@ -477,13 +621,16 @@ $vs_branch $vs_file"
 		elif [ -n "$vs_branch" ] && [ "$vs_branch" != "$vs_row" ]; then
 			pj_issues_stack_problem "$vs_file: branch '$vs_branch' differs from the plan's Stack row $vs_layer ('$vs_row')"
 		fi
-	done
+	done <<-EOF
+		$vs_open_recs
+	EOF
 
 	# Blocked by forms a single chain, each open layer on the one below it.
 	vs_prev=""
-	vs_blocker_seen=""
-	for vs_file in $vs_open; do
-		vs_blockers="$(pj_issues_blockers "$vs_file")"
+	vs_blocker_seen="
+"
+	while IFS="$PJ_ISSUES_FS" read -r vs_file _ _ _ _ vs_blockers _; do
+		[ -n "$vs_file" ] || continue
 		vs_count=0
 		vs_open_blocker=""
 		for vs_blocker in $vs_blockers; do
@@ -492,12 +639,17 @@ $vs_branch $vs_file"
 				vs_open_blocker="$vs_blocker"
 			fi
 
-			vs_other="$(printf '%s\n' "$vs_blocker_seen" | awk -v b="$vs_blocker" '$1 == b { print $2; exit }')"
-			if [ -n "$vs_other" ]; then
-				pj_issues_stack_problem "$vs_file: shares its blocker '$vs_blocker' with $vs_other -- the stack must be a single chain"
-			fi
-			vs_blocker_seen="$vs_blocker_seen
-$vs_blocker $vs_file"
+			case "$vs_blocker_seen" in
+				*"
+$vs_blocker "*)
+					vs_other="${vs_blocker_seen#*"
+$vs_blocker "}"
+					pj_issues_stack_problem "$vs_file: shares its blocker '$vs_blocker' with ${vs_other%%"
+"*} -- the stack must be a single chain"
+					;;
+			esac
+			vs_blocker_seen="$vs_blocker_seen$vs_blocker $vs_file
+"
 		done
 
 		if [ "$vs_count" -gt 1 ]; then
@@ -514,8 +666,10 @@ $vs_blocker $vs_file"
 			pj_issues_stack_problem "$vs_file: blocked by '$vs_open_blocker', but the layer below it is '$vs_prev'"
 		fi
 
-		vs_prev="$(basename "$vs_file")"
-	done
+		vs_prev="${vs_file##*/}"
+	done <<-EOF
+		$vs_open_recs
+	EOF
 
 	[ "$vs_problems" -eq 0 ]
 }

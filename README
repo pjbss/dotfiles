@@ -47,7 +47,10 @@ anywhere here), just the assertion helpers in `test/assert.sh` and a `PASS:`/
 `sandbox/test/`, `zsh/modules/test/`, and `agents/test/` rather than listing
 them, so a new test file is picked up by dropping it in. Each file runs as its
 own subprocess, so shadowed `limactl`/`ssh` stubs and fixtures can't leak
-between them, and every file runs even after one fails.
+between them, and every file runs even after one fails. Files run in
+parallel, one per CPU (`TEST_JOBS=1 make test` runs them one at a time), with
+each file's output printed whole, in path order -- so a test file keeps its
+fixtures in a `mktemp` directory, never at a fixed path or in the repo.
 
 Separately, `dotfiles-test-install` builds a throwaway Docker container and
 runs `install.sh` inside it twice against a `$HOME` that only exists in the

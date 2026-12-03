@@ -404,21 +404,26 @@ rm -f "$rendered_one_pair_file"
 
 # --- ~/-prefixed HOST_PATH expands against the real home directory ---
 
+# A throwaway $HOME rather than the real one: a fixed file in the real home
+# directory is shared by every concurrent run of this suite (test/run.sh runs
+# files in parallel, and other worktrees run it too), so one run's cleanup
+# could delete it out from under another's read.
+fake_home="$(mktemp -d)"
 home_relative_marker="__pj_base_template_test_home_file__"
-home_relative_file="$HOME/$home_relative_marker"
+home_relative_file="$fake_home/$home_relative_marker"
 printf 'home dir content\n' > "$home_relative_file"
 
 manifest_home_relative="$(mktemp)"
 echo "~/$home_relative_marker:/guest/path/home" > "$manifest_home_relative"
 
-rendered_home_relative="$(sandbox_base_template_files_provision_yaml "$manifest_home_relative")"
+rendered_home_relative="$(HOME="$fake_home" sandbox_base_template_files_provision_yaml "$manifest_home_relative")"
 
 case "$rendered_home_relative" in
 *'home dir content'*) echo "PASS: sandbox_base_template_files_provision_yaml expands a ~/-prefixed HOST_PATH against \$HOME" ;;
 *) echo "FAIL: sandbox_base_template_files_provision_yaml expands a ~/-prefixed HOST_PATH against \$HOME (got: $rendered_home_relative)"; failures=$((failures + 1)) ;;
 esac
 
-rm -f "$home_relative_file" "$manifest_home_relative"
+rm -rf "$fake_home" "$manifest_home_relative"
 
 # --- multiple pairs each render as their own entry ---
 

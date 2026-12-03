@@ -35,6 +35,16 @@
 # without re-running the suite. That flag belongs to the session, so a session
 # that dies mid-retry can't leave anything behind that waves through the next
 # session's first red run.
+#
+# A stop over a tree the gate already passed on is let through without
+# re-running it. A session stops many times, often having changed nothing
+# since the last stop (a question answered, a plan discussed), and a suite
+# that takes minutes would otherwise be paid for on every one of them. Inside
+# a git work tree, a green run records a key for what it tested -- HEAD, the
+# diff against it, every untracked file's name and content, and the gate
+# command and directory -- in the git dir's pj-last-green; a stop whose key
+# matches skips the gate. Only green runs are recorded, so a red tree is
+# always re-run, and outside git there is no key, so nothing is ever skipped.
 
 set -eu
 
@@ -78,7 +88,43 @@ else
 	[ -n "$gate_cmd" ] || exit 0
 fi
 
+# tree_key -- prints a hash of everything the gate's verdict depends on, or
+# fails outside a git work tree (or if any part of it can't be read), in which
+# case the gate always runs. Untracked files are hashed by content through
+# git, since a new test file the suite discovers is as much a change as an
+# edit to a tracked one. Read from the top of the work tree, not the gate's
+# directory: a gate run in one package of a monorepo can still read files
+# outside it. Always called in a command substitution, so its cd is its own.
+tree_key() {
+	tk_dir="$(pwd -P)"
+	tk_top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$tk_top" ] || return 1
+	cd "$tk_top" || return 1
+	tk_head="$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)"
+	tk_diff="$(git diff HEAD --binary 2>/dev/null || git diff --cached --binary)" || return 1
+	tk_untracked="$(git -c core.quotePath=false ls-files -o --exclude-standard)" || return 1
+	tk_untracked_hashes=""
+	if [ -n "$tk_untracked" ]; then
+		tk_untracked_hashes="$(printf '%s\n' "$tk_untracked" | git hash-object --stdin-paths)" || return 1
+	fi
+	printf 'cmd %s\ndir %s\nscope %s\nhead %s\n%s\n%s\n%s\n' \
+		"$gate_cmd" "$tk_dir" "${PJ_TEST_SCOPE:-}" "$tk_head" \
+		"$tk_diff" "$tk_untracked" "$tk_untracked_hashes" |
+		git hash-object --stdin
+}
+
+last_green=""
+key=""
+if key="$(tree_key)" && [ -n "$key" ]; then
+	last_green="$(git rev-parse --git-dir)/pj-last-green"
+	if [ "$(cat "$last_green" 2>/dev/null || true)" = "$key" ]; then
+		exit 0
+	fi
+fi
+
 if output="$(sh -c "$gate_cmd" 2>&1)"; then
+	# Recorded under the key computed before the run: that is the tree the
+	# gate actually passed on.
+	[ -z "$last_green" ] || printf '%s\n' "$key" 2>/dev/null >"$last_green" || true
 	exit 0
 fi
 
