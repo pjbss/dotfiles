@@ -16,6 +16,8 @@
 
 set -eu
 
+. "$(dirname "$0")/pj-hook-lib.sh"
+
 # The payload carries `cwd`, which is where the session actually is -- not
 # necessarily where this script was invoked from.
 cwd="$(cat | python3 -c '
@@ -34,16 +36,13 @@ if [ -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ]; then
 	echo "Write only under /workspace."
 fi
 
-# Resolved in the order pj-run-issues resolves its gate, so the agent is told
-# the same command in the loop and at an interactive prompt alike. The loop's
-# PJ_TEST_CMD is authoritative when set.
-test_cmd=""
+# Resolved in the order pj-run-issues resolves its gate, and the same way the
+# Stop hook does, so the agent is told the command it will be gated on. The
+# loop's PJ_TEST_CMD is authoritative when set.
 if [ -n "${PJ_TEST_CMD:-}" ]; then
 	test_cmd="$PJ_TEST_CMD"
-elif [ -x .pj/test ]; then
-	test_cmd="./.pj/test"
-elif [ -f Makefile ] && grep -q '^test:' Makefile 2>/dev/null; then
-	test_cmd="make test"
+else
+	test_cmd="$(pj_hook_project_test_cmd)"
 fi
 
 if [ -n "$test_cmd" ]; then

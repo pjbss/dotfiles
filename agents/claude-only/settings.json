@@ -41,7 +41,7 @@
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/pj-hook-stop-tests.sh",
-            "timeout": 600,
+            "timeout": 1200,
             "statusMessage": "Checking the test suite before finishing..."
           }
         ]

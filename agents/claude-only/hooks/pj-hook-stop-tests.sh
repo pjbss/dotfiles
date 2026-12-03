@@ -15,35 +15,55 @@
 # down -- or one unrelated to what they just asked about -- is how a safety gate
 # earns itself a permanent `disableAllHooks`.
 #
+# The gate runs to completion within the Stop hook's timeout in settings.json,
+# so that timeout has to exceed the slowest suite it gates.
+#
 # The gate is PJ_TEST_CMD: a command, run with `sh -c` from PJ_PROJECT_ROOT (or
 # the session's own working directory when that isn't set). A command rather
 # than a directory is what lets one gate span several packages of a monorepo,
 # e.g. `make -C backend test && make -C frontend test`. A PJ_PROJECT_ROOT that
 # doesn't exist skips the gate rather than running the command somewhere else.
 #
-# Without PJ_TEST_CMD, the gate is `make test` in the session's working
-# directory. A project with no `make test` target is then silently skipped
-# rather than treated as passing or failing, since this hook is synced to every
-# project.
+# Without PJ_TEST_CMD, the gate is the project's own test command in the
+# session's working directory, resolved as pj-hook-session-start.sh announces
+# it: an executable ./.pj/test, else `make test`. A project with neither is
+# silently skipped rather than treated as passing or failing, since this hook
+# is synced to every project.
+#
+# One block per stop, never a loop: when the payload's stop_hook_active is
+# true, this stop follows one a Stop hook already refused, so it is allowed
+# without re-running the suite. That flag belongs to the session, so a session
+# that dies mid-retry can't leave anything behind that waves through the next
+# session's first red run.
 
 set -eu
 
 [ "${PJ_STOP_TESTS:-}" = "1" ] || exit 0
 
-cwd="$(cat | python3 -c '
+. "$(dirname "$0")/pj-hook-lib.sh"
+
+# Line 1: stop_hook_active as 1/0. Line 2 on: cwd.
+parsed="$(python3 -c '
 import json, sys
 try:
-    print(json.load(sys.stdin).get("cwd", ""))
+    data = json.load(sys.stdin)
 except Exception:
-    print("")
+    data = {}
+print("1" if data.get("stop_hook_active") is True else "0")
+print(data.get("cwd") or "")
 ' 2>/dev/null || true)"
+stop_hook_active="$(printf '%s\n' "$parsed" | sed -n 1p)"
+cwd="$(printf '%s\n' "$parsed" | sed -n '2,$p')"
+
+if [ "$stop_hook_active" = "1" ]; then
+	echo "pj-hook-stop-tests: this stop already follows a refused one -- letting the session stop without re-running the gate. If the suite was red, do not treat this work as finished." >&2
+	exit 0
+fi
 
 if [ -n "${PJ_TEST_CMD:-}" ]; then
 	gate_dir="${PJ_PROJECT_ROOT:-$cwd}"
-	gate_cmd="$PJ_TEST_CMD"
 else
 	gate_dir="$cwd"
-	gate_cmd="make test"
 fi
 
 # Skipping beats falling back to whatever directory this hook happens to have
@@ -51,29 +71,16 @@ fi
 # on a suite that never sees the code it wrote.
 [ -z "$gate_dir" ] || cd "$gate_dir" 2>/dev/null || exit 0
 
-if [ -z "${PJ_TEST_CMD:-}" ]; then
-	[ -f Makefile ] || exit 0
-	grep -q '^test:' Makefile 2>/dev/null || exit 0
+if [ -n "${PJ_TEST_CMD:-}" ]; then
+	gate_cmd="$PJ_TEST_CMD"
+else
+	gate_cmd="$(pj_hook_project_test_cmd)"
+	[ -n "$gate_cmd" ] || exit 0
 fi
-
-# Guards against a Stop hook that re-runs the suite on the model's own
-# post-failure stop, over and over. One retry is the useful amount: it gives
-# the model a chance to fix what it broke, without letting a genuinely
-# unfixable failure spin.
-attempt_marker="${TMPDIR:-/tmp}/pj-stop-tests-$(printf '%s' "$gate_dir" | tr -c 'A-Za-z0-9' '-')"
 
 if output="$(sh -c "$gate_cmd" 2>&1)"; then
-	rm -f "$attempt_marker"
 	exit 0
 fi
-
-if [ -f "$attempt_marker" ]; then
-	rm -f "$attempt_marker"
-	echo "pj-hook-stop-tests: '$gate_cmd' is still failing after a retry -- letting the session stop so this doesn't loop. The suite is RED; do not treat this work as finished." >&2
-	exit 0
-fi
-
-: > "$attempt_marker"
 
 {
 	echo "pj-hook-stop-tests: '$gate_cmd' is failing -- not finishing yet."
