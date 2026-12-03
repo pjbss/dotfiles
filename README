@@ -129,10 +129,11 @@ so a fresh install picks up every skill without an extra step.
 ### Claude-only extension layer
 
 `agents/claude-only/` holds content with no Copilot equivalent -- subagent
-definitions (`subagents/<name>.md` -> `~/.claude/agents/<name>.md`) and
-Workflow scripts (`workflows/<name>.js` -> `~/.claude/workflows/<name>.js`),
-both rendered at full fidelity into Claude's output only. The Copilot
-adapter never scans this directory, so it's skipped by construction.
+definitions (`subagents/<name>.md` -> `~/.claude/agents/<name>.md`) and,
+once a `workflows/` directory exists, Workflow scripts
+(`workflows/<name>.js` -> `~/.claude/workflows/<name>.js`), both rendered at
+full fidelity into Claude's output only. The Copilot adapter never scans this
+directory, so it's skipped by construction.
 
 ## Sandbox (`sandbox/`)
 

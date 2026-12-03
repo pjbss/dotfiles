@@ -16,9 +16,9 @@ so it skips this content entirely rather than attempt a lossy translation.
   frontmatter + markdown system prompt), rendered at full fidelity into
   `~/.claude/agents/<name>.md`.
 - `workflows/<name>.js` — a Claude Code Workflow script, rendered at full
-  fidelity into `~/.claude/workflows/<name>.js`.
-
-## Example
-
-`subagents/dotfiles-example.md` is a minimal subagent that proves this half
-of the render pipeline end-to-end.
+  fidelity into `~/.claude/workflows/<name>.js`. There are none yet, so the
+  directory doesn't exist; create it and drop a script in to have it
+  rendered.
+- `hooks/` + `settings.json` — Claude Code hook scripts, rendered into
+  `~/.claude/hooks/`, and the `hooks` entries that run them, merged into
+  `~/.claude/settings.json` alongside any hooks of the user's own.

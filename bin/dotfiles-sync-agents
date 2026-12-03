@@ -33,13 +33,16 @@
 #   - Claude Code: agents/claude-only/settings.json -> merged into
 #     ~/.claude/settings.json. A *merge*, not a copy: that file is live
 #     user-owned state (it holds `model`, `tui`, and anything set via
-#     /config), so only the `hooks` key is replaced and every other key is left
-#     exactly as found. The file is backed up with a timestamped suffix the
-#     first time this rewrites it, same convention as install.sh's
-#     install_link. Note that this repo therefore *owns* the `hooks` key at
-#     the user level -- hand-edits there are overwritten on the next sync.
-#     Per-project hooks belong in a project's own .claude/settings.json, which
-#     this never touches.
+#     /config), so every key but `hooks` is left exactly as found, and within
+#     `hooks` only the entries this repo manages are replaced -- those whose
+#     command runs a script this sync installs (or installed, then pruned) in
+#     ~/.claude/hooks/, or any `pj-hook-*` script there. The user's own hook
+#     entries survive every sync. Without agents/claude-only/settings.json the
+#     managed entries are removed, so settings never point at pruned hook
+#     scripts. The file is backed up with a timestamped suffix whenever this
+#     rewrites it, same convention as install.sh's install_link; a sync with
+#     nothing to change leaves it alone. Per-project hooks belong in a
+#     project's own .claude/settings.json, which this never touches.
 #
 # agents/claude-only/ has no Copilot equivalent -- the Copilot adapter skips
 # it entirely rather than attempt a lossy translation.
@@ -49,8 +52,11 @@
 # named in the old manifest but no longer present in source is removed. Without
 # it, deleting a skill, subagent or hook from this repo left the rendered copy
 # behind forever -- still discovered and still loaded by Claude Code, with no
-# source to explain it. Files this script never wrote are never touched, so a
-# hand-authored skill sitting alongside these is safe.
+# source to explain it. Files this script never wrote are never pruned, so a
+# hand-authored skill sitting alongside these is safe. One that shares its name
+# with something this repo renders is moved aside to a timestamped
+# `.dotfiles-backup.<time>` copy (install.sh's install_link convention) before
+# the repo's version takes its place.
 
 SOURCE="${(%):-%x}"
 while [ -h "$SOURCE" ]; do SOURCE="$(readlink "$SOURCE")"; done
@@ -78,6 +84,34 @@ SETTINGS_SRC="$DOTFILES_HOME/agents/claude-only/settings.json"
 CLAUDE_SETTINGS_DST="$HOME/.claude/settings.json"
 
 MANIFEST_NAME=".dotfiles-managed"
+
+# Every destination path rendered during this run, so a name rendered twice
+# (a local skill shadowing a public one) isn't mistaken for a hand-written one
+# on its second pass.
+typeset -A rendered_this_run
+
+# backup_unmanaged DST_DIR NAME
+#
+# Moves DST_DIR/NAME aside to a timestamped backup if it exists but this
+# script didn't put it there -- it is neither listed in DST_DIR's manifest nor
+# already rendered this run. That is a hand-written skill or subagent that
+# happens to share a name with one from this repo, and it is about to be
+# overwritten.
+backup_unmanaged() {
+	dst_dir="$1"
+	name="$2"
+	target="$dst_dir/$name"
+
+	[ -e "$target" ] || [ -L "$target" ] || return 0
+	[ -n "${rendered_this_run[$target]:-}" ] && return 0
+	if [ -f "$dst_dir/$MANIFEST_NAME" ] && grep -qxF -- "$name" "$dst_dir/$MANIFEST_NAME"; then
+		return 0
+	fi
+
+	backup="$target.dotfiles-backup.$(date +%Y%m%d%H%M%S)"
+	mv "$target" "$backup"
+	echo "dotfiles-sync-agents: backed up $target -> $backup (not written by this repo)"
+}
 
 # prune_unmanaged DST_DIR RENDERED_NAMES...
 #
@@ -122,9 +156,11 @@ sync_claude_skill() {
 	dst="$CLAUDE_SKILLS_DST_DIR/$skill_name"
 
 	mkdir -p "$CLAUDE_SKILLS_DST_DIR"
+	backup_unmanaged "$CLAUDE_SKILLS_DST_DIR" "$skill_name"
 	rm -rf "$dst"
 	mkdir -p "$dst"
 	cp -R "$skill_dir/." "$dst/"
+	rendered_this_run[$dst]=1
 	echo "dotfiles-sync-agents: rendered $skill_name -> $dst"
 }
 
@@ -134,9 +170,11 @@ sync_copilot_skill() {
 	dst="$COPILOT_SKILLS_DST_DIR/$skill_name"
 
 	mkdir -p "$COPILOT_SKILLS_DST_DIR"
+	backup_unmanaged "$COPILOT_SKILLS_DST_DIR" "$skill_name"
 	rm -rf "$dst"
 	mkdir -p "$dst"
 	cp -R "$skill_dir/." "$dst/"
+	rendered_this_run[$dst]=1
 	# Copilot's SKILL.md frontmatter has no `tags` equivalent -- drop it
 	# cleanly rather than leave an unrecognized field in the rendered copy.
 	grep -v '^tags:' "$skill_dir/SKILL.md" > "$dst/SKILL.md"
@@ -150,7 +188,9 @@ sync_claude_only_file() {
 	dst="$dst_dir/$file_name"
 
 	mkdir -p "$dst_dir"
+	backup_unmanaged "$dst_dir" "$file_name"
 	cp "$src_file" "$dst"
+	rendered_this_run[$dst]=1
 	echo "dotfiles-sync-agents: rendered $file_name -> $dst"
 }
 
@@ -180,7 +220,7 @@ sync_executable_file() {
 	chmod +x "$2/$(basename "$1")"
 }
 
-# sync_settings
+# sync_settings MANAGED_HOOK_NAMES...
 #
 # Merges this repo's `hooks` block into ~/.claude/settings.json, leaving every
 # other key untouched. Done with python3 rather than a copy because that file
@@ -188,21 +228,38 @@ sync_executable_file() {
 # /config -- and clobbering it would silently reset a user's whole
 # configuration to whatever this repo happened to ship.
 #
-# Backed up with a timestamped suffix before the first rewrite, matching
+# Within `hooks`, each event's list is merged entry by entry. A hook command
+# is *managed* if it is one the repo ships, or if it runs a script in
+# ~/.claude/hooks/ named `pj-hook-*` or named in MANAGED_HOOK_NAMES (the hook
+# scripts this sync renders now or rendered before). Managed entries are
+# dropped and the repo's appended; everything else -- the user's own hooks --
+# is kept in place. Matcher groups left empty are removed. With no
+# agents/claude-only/settings.json the repo ships nothing, so this only
+# removes managed entries, which keeps settings from pointing at hook scripts
+# the prune has just deleted.
+#
+# Backed up with a timestamped suffix before every rewrite, matching
 # install.sh's install_link convention: nothing this repo installs ever
-# destroys an existing file without leaving a copy.
+# destroys an existing file without leaving a copy. The merge is idempotent,
+# so a re-run finds nothing to change and neither rewrites nor backs up.
 sync_settings() {
-	[ -f "$SETTINGS_SRC" ] || return 0
+	if [ ! -f "$SETTINGS_SRC" ] && [ ! -f "$CLAUDE_SETTINGS_DST" ]; then
+		return 0
+	fi
 
 	mkdir -p "$(dirname "$CLAUDE_SETTINGS_DST")"
 
-	python3 - "$SETTINGS_SRC" "$CLAUDE_SETTINGS_DST" <<'PYEOF'
-import json, os, shutil, sys, time
+	python3 - "$SETTINGS_SRC" "$CLAUDE_SETTINGS_DST" "$CLAUDE_HOOKS_DST_DIR" "$HOME" "$@" <<'PYEOF'
+import json, os, shlex, shutil, sys, time
 
-source_path, destination_path = sys.argv[1], sys.argv[2]
+source_path, destination_path, hooks_dir, home = sys.argv[1:5]
+managed_names = set(sys.argv[5:])
+hooks_dir = os.path.normpath(hooks_dir)
 
-with open(source_path) as handle:
-    managed = json.load(handle)
+shipped = {}
+if os.path.exists(source_path):
+    with open(source_path) as handle:
+        shipped = json.load(handle).get("hooks", {})
 
 existing = {}
 if os.path.exists(destination_path):
@@ -214,7 +271,60 @@ if os.path.exists(destination_path):
         # lose whatever the user was mid-edit on.
         sys.exit("dotfiles-sync-agents: %s is not valid JSON -- fix it, then re-run" % destination_path)
 
-if existing.get("hooks") == managed.get("hooks"):
+shipped_commands = {
+    hook.get("command")
+    for groups in shipped.values()
+    for group in groups
+    for hook in group.get("hooks", [])
+}
+
+
+def expand(token):
+    for variable in ("${HOME}", "$HOME"):
+        if token.startswith(variable):
+            token = home + token[len(variable):]
+    if token == "~" or token.startswith("~/"):
+        token = home + token[1:]
+    return os.path.normpath(token)
+
+
+def is_managed(hook):
+    if not isinstance(hook, dict) or not isinstance(hook.get("command"), str):
+        return False
+    command = hook["command"]
+    if command in shipped_commands:
+        return True
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    for token in tokens:
+        path = expand(token)
+        if os.path.dirname(path) != hooks_dir:
+            continue
+        name = os.path.basename(path)
+        if name.startswith("pj-hook-") or name in managed_names:
+            return True
+    return False
+
+
+current = existing.get("hooks", {})
+merged = {}
+for event in list(current) + [e for e in shipped if e not in current]:
+    groups = []
+    for group in current.get(event, []):
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(hooks, list):
+            groups.append(group)
+            continue
+        kept = [hook for hook in hooks if not is_managed(hook)]
+        if kept or not hooks:
+            groups.append(dict(group, hooks=kept))
+    groups.extend(shipped.get(event, []))
+    if groups:
+        merged[event] = groups
+
+if merged == current:
     print("dotfiles-sync-agents: %s hooks already current" % destination_path)
     sys.exit(0)
 
@@ -223,13 +333,19 @@ if os.path.exists(destination_path):
     shutil.copy2(destination_path, backup)
     print("dotfiles-sync-agents: backed up %s -> %s" % (destination_path, backup))
 
-existing["hooks"] = managed.get("hooks", {})
+if merged:
+    existing["hooks"] = merged
+else:
+    existing.pop("hooks", None)
 
 with open(destination_path, "w") as handle:
     json.dump(existing, handle, indent=2)
     handle.write("\n")
 
-print("dotfiles-sync-agents: merged hooks into %s" % destination_path)
+if shipped:
+    print("dotfiles-sync-agents: merged hooks into %s" % destination_path)
+else:
+    print("dotfiles-sync-agents: removed this repo's hooks from %s" % destination_path)
 PYEOF
 }
 
@@ -267,6 +383,14 @@ if [ -d "$WORKFLOWS_SRC_DIR" ]; then
 fi
 prune_unmanaged "$CLAUDE_WORKFLOWS_DST_DIR" "${rendered_workflows[@]}"
 
+# Read before the prune below rewrites it: a hook the repo has just dropped is
+# still managed as far as the settings merge is concerned, so its entry is
+# removed rather than mistaken for one of the user's own.
+previous_hooks=()
+if [ -f "$CLAUDE_HOOKS_DST_DIR/$MANIFEST_NAME" ]; then
+	previous_hooks=("${(@f)$(<"$CLAUDE_HOOKS_DST_DIR/$MANIFEST_NAME")}")
+fi
+
 rendered_hooks=()
 if [ -d "$HOOKS_SRC_DIR" ]; then
 	for hook_file in "$HOOKS_SRC_DIR"/*(N.); do
@@ -288,4 +412,4 @@ prune_unmanaged "$CLAUDE_COMMANDS_DST_DIR" "${rendered_commands[@]}"
 # Last, so the hook scripts the settings point at are already in place: a
 # settings file registering a hook whose script hasn't been written yet would
 # fail on the very next session start.
-sync_settings
+sync_settings "${rendered_hooks[@]}" "${previous_hooks[@]}"

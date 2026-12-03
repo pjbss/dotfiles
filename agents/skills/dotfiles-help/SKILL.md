@@ -28,7 +28,8 @@ system for syncing LLM skills to Claude Code and GitHub Copilot.
   skills that should never be committed.
 - `agents/claude-only/` — content with no Copilot equivalent, rendered into
   Claude Code's output only: `subagents/<name>.md` → `~/.claude/agents/`, and
-  `workflows/<name>.js` → `~/.claude/workflows/`.
+  (once a `workflows/` directory exists) `workflows/<name>.js` →
+  `~/.claude/workflows/`.
 - `bin/dotfiles-sync-agents` — the render engine. It scans `agents/skills/`
   and then `local/skills/` (scanned second, so a private skill of the same
   name wins) into `~/.claude/skills/` and `~/.copilot/skills/` — the Copilot
@@ -46,8 +47,8 @@ system for syncing LLM skills to Claude Code and GitHub Copilot.
   comments, so a new `bin/pj-*` script with a doc comment appears there with no
   wiring.
 - `agents/claude-only/hooks/` + `agents/claude-only/settings.json` — Claude Code
-  hooks, rendered to `~/.claude/hooks/` with the `hooks` key merged into
-  `~/.claude/settings.json`. They inject repo context at session start, block
+  hooks, rendered to `~/.claude/hooks/` with their `hooks` entries merged into
+  `~/.claude/settings.json` beside any of the user's own. They inject repo context at session start, block
   writes that reach outside the sandbox, syntax-check edited shell files, and
   (when `PJ_STOP_TESTS=1`) refuse to let a session finish with a red suite.
 

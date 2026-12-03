@@ -46,6 +46,21 @@ run_sync() {
 	fi
 }
 
+# Every hook command in the rendered settings.json, one per line.
+hook_commands() {
+	python3 -c '
+import json, sys
+for groups in json.load(open(sys.argv[1])).get("hooks", {}).values():
+    for group in groups:
+        for hook in group.get("hooks", []):
+            print(hook.get("command"))
+' "$fake_home/.claude/settings.json"
+}
+
+count_backups() {
+	find "$1" -maxdepth 1 -name "$2.dotfiles-backup.*" | wc -l | tr -d ' '
+}
+
 write_skill alpha
 write_skill beta
 printf -- '---\nname: a-subagent\ndescription: x\ntools: Read\n---\n\nBody.\n' \
@@ -117,6 +132,115 @@ rm -f "$fake_dotfiles/agents/claude-only/hooks/a-hook.sh"
 run_sync
 assert_not_ok "a subagent deleted from the repo is pruned" test -f "$fake_home/.claude/agents/a-subagent.md"
 assert_not_ok "a hook deleted from the repo is pruned" test -f "$fake_home/.claude/hooks/a-hook.sh"
+
+# --- a subagent installed by an earlier sync and since deleted is pruned ---
+
+printf -- '---\nname: dotfiles-example\ndescription: x\ntools: Read\n---\n\nBody.\n' \
+	> "$fake_dotfiles/agents/claude-only/subagents/dotfiles-example.md"
+run_sync
+assert_ok "the example subagent is installed while it is in the repo" \
+	test -f "$fake_home/.claude/agents/dotfiles-example.md"
+rm -f "$fake_dotfiles/agents/claude-only/subagents/dotfiles-example.md"
+run_sync
+assert_not_ok "the example subagent is pruned from ~/.claude/agents once deleted from the repo" \
+	test -f "$fake_home/.claude/agents/dotfiles-example.md"
+
+# --- the hooks merge keeps the user's own hook entries ---
+
+printf '#!/bin/sh\nexit 0\n' > "$fake_dotfiles/agents/claude-only/hooks/b-hook.sh"
+cat > "$fake_dotfiles/agents/claude-only/settings.json" <<'JSON'
+{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "$HOME/.claude/hooks/b-hook.sh"}]}],
+  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "$HOME/.claude/hooks/b-hook.sh"}]}]
+}}
+JSON
+# The user's live settings: their own Stop hook, their own hook script that
+# lives in ~/.claude/hooks/ (hand-authored-hook.sh, created above), and a stale
+# entry for a pj-hook-* script the repo no longer ships, grouped beside the
+# user's own entry.
+cat > "$fake_home/.claude/settings.json" <<'JSON'
+{"model": "opus[1m]", "hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/my-stop.sh"}]}],
+  "PostToolUse": [{"matcher": "Write", "hooks": [
+    {"type": "command", "command": "~/.claude/hooks/hand-authored-hook.sh"},
+    {"type": "command", "command": "$HOME/.claude/hooks/pj-hook-retired.sh --flag"}
+  ]}]
+}}
+JSON
+
+backups_before="$(count_backups "$fake_home/.claude" settings.json)"
+run_sync
+assert_exit_code 0 "$rc" "a sync over user-owned hooks succeeds"
+commands="$(hook_commands)"
+assert_contains "$commands" "/usr/local/bin/my-stop.sh" "the user's own hook entry survives the merge"
+assert_contains "$commands" "~/.claude/hooks/hand-authored-hook.sh" \
+	"a user hook whose script sits in ~/.claude/hooks/ but wasn't written by the sync survives"
+assert_not_contains "$commands" "pj-hook-retired" "a stale managed pj-hook-* entry is dropped"
+assert_eq "2" "$(printf '%s\n' "$commands" | grep -c 'b-hook.sh')" "each of the repo's entries is added exactly once"
+assert_contains "$(cat "$fake_home/.claude/settings.json")" '"model"' "the merge still leaves other keys alone"
+assert_eq "$((backups_before + 1))" "$(count_backups "$fake_home/.claude" settings.json)" \
+	"rewriting the hooks backs the settings file up"
+
+settings_before="$(cat "$fake_home/.claude/settings.json")"
+backups_before="$(count_backups "$fake_home/.claude" settings.json)"
+run_sync
+assert_eq "$settings_before" "$(cat "$fake_home/.claude/settings.json")" "a second merge changes nothing"
+assert_eq "$backups_before" "$(count_backups "$fake_home/.claude" settings.json)" "a second merge makes no new backup"
+assert_contains "$out" "already current" "a second merge says the hooks are already current"
+
+# --- without a settings.json in the repo, the managed entries are removed ---
+
+rm -f "$fake_dotfiles/agents/claude-only/settings.json" "$fake_dotfiles/agents/claude-only/hooks/b-hook.sh"
+backups_before="$(count_backups "$fake_home/.claude" settings.json)"
+run_sync
+assert_exit_code 0 "$rc" "a sync with no repo settings.json succeeds"
+assert_not_ok "the dropped hook script is pruned" test -f "$fake_home/.claude/hooks/b-hook.sh"
+commands="$(hook_commands)"
+assert_not_contains "$commands" "b-hook.sh" "settings no longer point at the pruned hook script"
+assert_contains "$commands" "/usr/local/bin/my-stop.sh" "the user's own hook entries are kept when the repo's are removed"
+assert_contains "$commands" "hand-authored-hook.sh" "a user hook in ~/.claude/hooks/ is kept when the repo's are removed"
+assert_eq "$((backups_before + 1))" "$(count_backups "$fake_home/.claude" settings.json)" \
+	"removing the managed hooks backs the settings file up"
+
+backups_before="$(count_backups "$fake_home/.claude" settings.json)"
+run_sync
+assert_eq "$backups_before" "$(count_backups "$fake_home/.claude" settings.json)" \
+	"with nothing left to remove, a re-run makes no new backup"
+
+# --- a hand-written skill or subagent sharing a repo name is backed up ---
+
+mkdir -p "$fake_home/.claude/skills/gamma" "$fake_home/.copilot/skills/gamma"
+printf 'hand-written claude gamma\n' > "$fake_home/.claude/skills/gamma/SKILL.md"
+printf 'hand-written copilot gamma\n' > "$fake_home/.copilot/skills/gamma/SKILL.md"
+printf 'hand-written subagent\n' > "$fake_home/.claude/agents/c-subagent.md"
+write_skill gamma
+# A local skill of the same name renders over the public one in the same run;
+# that second render must not back up the first.
+mkdir -p "$fake_dotfiles/local/skills/gamma"
+cp "$fake_dotfiles/agents/skills/gamma/SKILL.md" "$fake_dotfiles/local/skills/gamma/SKILL.md"
+printf -- '---\nname: c-subagent\ndescription: x\ntools: Read\n---\n\nBody.\n' \
+	> "$fake_dotfiles/agents/claude-only/subagents/c-subagent.md"
+
+run_sync
+assert_exit_code 0 "$rc" "a sync over hand-written namesakes succeeds"
+assert_eq "1" "$(count_backups "$fake_home/.claude/skills" gamma)" "a hand-written Claude skill is backed up exactly once"
+assert_eq "1" "$(count_backups "$fake_home/.copilot/skills" gamma)" "a hand-written Copilot skill is backed up exactly once"
+assert_eq "1" "$(count_backups "$fake_home/.claude/agents" c-subagent.md)" "a hand-written subagent is backed up"
+assert_contains "$(cat "$fake_home/.claude/skills"/gamma.dotfiles-backup.*/SKILL.md)" "hand-written claude gamma" \
+	"the Claude skill backup holds the hand-written content"
+assert_contains "$(cat "$fake_home/.copilot/skills"/gamma.dotfiles-backup.*/SKILL.md)" "hand-written copilot gamma" \
+	"the Copilot skill backup holds the hand-written content"
+assert_contains "$(cat "$fake_home/.claude/agents"/c-subagent.md.dotfiles-backup.*)" "hand-written subagent" \
+	"the subagent backup holds the hand-written content"
+assert_contains "$(cat "$fake_home/.claude/skills/gamma/SKILL.md")" "name: gamma" "the repo's skill takes the name's place"
+assert_contains "$(cat "$fake_home/.claude/agents/c-subagent.md")" "name: c-subagent" "the repo's subagent takes the name's place"
+assert_contains "$out" "backed up $fake_home/.claude/skills/gamma" "the skill backup is reported"
+assert_contains "$out" "backed up $fake_home/.claude/agents/c-subagent.md" "the subagent backup is reported"
+
+run_sync
+assert_eq "1" "$(count_backups "$fake_home/.claude/skills" gamma)" "a re-run does not back up the repo's own render"
+assert_eq "1" "$(count_backups "$fake_home/.claude/agents" c-subagent.md)" "a re-run does not back up the repo's own subagent"
+assert_not_contains "$out" "backed up" "a re-run backs nothing up"
 
 # --- a hand-broken settings file is reported, not overwritten ---
 

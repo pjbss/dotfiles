@@ -57,5 +57,3 @@ must skip it entirely rather than attempt a lossy translation.
 
 `agents/skills/dotfiles-help/` is a minimal skill that proves the
 render pipeline end-to-end and explains this repo's structure.
-`agents/claude-only/subagents/dotfiles-example.md` does the same for the
-Claude-only layer.
