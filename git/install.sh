@@ -40,7 +40,7 @@ if [ -f ~/.gitconfig ] && grep -qF "$gitcfg_marker" ~/.gitconfig; then
 		return 1
 	fi
 
-	gitcfg_backup=~/.gitconfig.dotfiles-backup.$(date +%Y%m%d%H%M%S)
+	gitcfg_backup="$(dotfiles_backup_path ~/.gitconfig)"
 	cp ~/.gitconfig "$gitcfg_backup" || { rm -f "$gitcfg_tmp"; return 1; }
 	echo "git/install.sh: backed up ~/.gitconfig -> $gitcfg_backup"
 	cat "$gitcfg_tmp" > ~/.gitconfig || { rm -f "$gitcfg_tmp"; return 1; }

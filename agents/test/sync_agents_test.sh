@@ -28,8 +28,9 @@ fake_home="$fixture_root/home"
 
 mkdir -p "$fake_dotfiles/bin" "$fake_dotfiles/agents/skills" "$fake_dotfiles/agents/claude-only/hooks" \
 	"$fake_dotfiles/agents/claude-only/subagents" "$fake_dotfiles/agents/claude-only/commands" \
-	"$fake_home/.claude"
+	"$fake_dotfiles/lib" "$fake_home/.claude"
 cp "$DOTFILES_HOME/bin/dotfiles-sync-agents" "$fake_dotfiles/bin/"
+cp "$DOTFILES_HOME/lib/backup.sh" "$fake_dotfiles/lib/"
 
 write_skill() {
 	mkdir -p "$fake_dotfiles/agents/skills/$1"
@@ -246,6 +247,50 @@ run_sync
 assert_eq "1" "$(count_backups "$fake_home/.claude/skills-backup" gamma)" "a re-run does not back up the repo's own render"
 assert_eq "1" "$(count_backups "$fake_home/.claude/agents" c-subagent.md)" "a re-run does not back up the repo's own subagent"
 assert_not_contains "$out" "backed up" "a re-run backs nothing up"
+
+# --- two backups of one path within the same second both survive ---
+#
+# Backup names carry a timestamp with only second resolution, and successive
+# syncs routinely land in the same second. A `date` stub on PATH freezes the
+# clock so the collision happens on every run rather than by luck.
+
+frozen_bin="$fixture_root/frozen-date"
+frozen_stamp="20260101000000"
+mkdir -p "$frozen_bin"
+printf '#!/bin/sh\necho %s\n' "$frozen_stamp" > "$frozen_bin/date"
+chmod +x "$frozen_bin/date"
+
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "first-shipped"}]}]}}\n' \
+	> "$fake_dotfiles/agents/claude-only/settings.json"
+backups_before="$(count_backups "$fake_home/.claude" settings.json)"
+PATH="$frozen_bin:$PATH" run_sync
+assert_exit_code 0 "$rc" "a sync with a frozen clock succeeds"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "second-shipped"}]}]}}\n' \
+	> "$fake_dotfiles/agents/claude-only/settings.json"
+PATH="$frozen_bin:$PATH" run_sync
+assert_eq "$((backups_before + 2))" "$(count_backups "$fake_home/.claude" settings.json)" \
+	"two settings rewrites in the same second leave two backups"
+assert_not_contains "$(cat "$fake_home/.claude/settings.json.dotfiles-backup.$frozen_stamp")" "first-shipped" \
+	"the first same-second settings backup still holds the settings from before the first rewrite"
+assert_contains "$(cat "$fake_home/.claude/settings.json.dotfiles-backup.$frozen_stamp.1")" "first-shipped" \
+	"the second same-second settings backup gets a .1 suffix instead of overwriting the first"
+
+mkdir -p "$fake_home/.claude/skills/delta"
+printf 'hand-written delta one\n' > "$fake_home/.claude/skills/delta/SKILL.md"
+write_skill delta
+PATH="$frozen_bin:$PATH" run_sync
+rm -rf "$fake_dotfiles/agents/skills/delta"
+PATH="$frozen_bin:$PATH" run_sync
+mkdir -p "$fake_home/.claude/skills/delta"
+printf 'hand-written delta two\n' > "$fake_home/.claude/skills/delta/SKILL.md"
+write_skill delta
+PATH="$frozen_bin:$PATH" run_sync
+assert_eq "2" "$(count_backups "$fake_home/.claude/skills-backup" delta)" \
+	"two hand-written skills backed up in the same second leave two backups"
+assert_contains "$(cat "$fake_home/.claude/skills-backup/delta.dotfiles-backup.$frozen_stamp/SKILL.md")" \
+	"hand-written delta one" "the first same-second skill backup is not overwritten"
+assert_contains "$(cat "$fake_home/.claude/skills-backup/delta.dotfiles-backup.$frozen_stamp.1/SKILL.md")" \
+	"hand-written delta two" "the second same-second skill backup gets a .1 suffix"
 
 # --- a hand-broken settings file is reported, not overwritten ---
 

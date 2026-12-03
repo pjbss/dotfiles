@@ -15,7 +15,8 @@ and runs its own `install.sh`, if present. Each of those symlinks its config
 into place using a shared `install_link` helper: idempotent (a second run is
 a clean no-op) and safe (an existing real file/dir at the destination is
 backed up with a timestamped suffix before the symlink is created, nothing
-is ever silently overwritten). It also detects your package manager (brew,
+is ever silently overwritten -- not even an earlier backup: one made in the
+same second gets `.1`, `.2`, ... appended; see `lib/backup.sh`). It also detects your package manager (brew,
 apt, or dnf) to install missing external dependencies like `fzf`.
 
 Git config isn't symlinked: `git/install.sh` adds two `include.path`

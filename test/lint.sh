@@ -89,7 +89,7 @@ checked=0
 files="$(
 	{
 		find bin -type f || true
-		find sandbox/lib agents/lib test -type f -name '*.sh' 2>/dev/null || true
+		find lib sandbox/lib agents/lib test -type f -name '*.sh' 2>/dev/null || true
 		find agents/lib -type f -name '*.py' 2>/dev/null || true
 		find sandbox/test zsh/modules/test agents/test -type f -name '*.sh' 2>/dev/null || true
 		find zsh -type f -name '*.zsh' || true
