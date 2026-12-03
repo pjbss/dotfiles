@@ -52,11 +52,6 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 . "$DOTFILES_HOME/agents/lib/gate.sh"
 
-fail() {
-	printf "%spj-affected-tests:%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
-	exit 1
-}
-
 since=""
 while [ $# -gt 0 ]; do
 	case "$1" in

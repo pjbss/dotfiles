@@ -41,11 +41,6 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/agents/lib/gate.sh"
 . "$DOTFILES_HOME/agents/lib/stack.sh"
 
-fail() {
-	printf "%spj-stack-verify:%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
-	exit 1
-}
-
 test_cmd=""
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -72,7 +67,7 @@ command -v gh >/dev/null 2>&1 && gh stack --version </dev/null >/dev/null 2>&1 |
 [ -z "$(git status --porcelain)" ] ||
 	fail "the working tree is dirty -- checking out each layer would carry the changes along or fail. Commit or stash them first."
 
-stack_json="$(gh stack view --json </dev/null 2>&1)" ||
+stack_json="$(pj_stack_json 2>&1)" ||
 	fail "can't read the stack: $(printf '%s' "$stack_json" | tail -n 1)"
 
 # Bottom layer first (agents/lib/stack.sh).

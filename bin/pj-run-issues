@@ -2,39 +2,11 @@
 # pj-run-issues
 #
 # Drains the ready queue in `issues/`: for each unblocked issue, implement it
-# test-first, run the suite, review it through two lenses in fresh contexts,
-# and commit it only once both approve. Stops on the first thing that doesn't go cleanly,
-# rather than pressing on and burying the failure under later work.
-#
-# One commit per issue is the point of the whole arrangement -- it's what makes
-# an unattended run reviewable afterwards one issue at a time, instead of
-# arriving as a single undifferentiated branch.
-#
-# Nothing is committed before it has been reviewed. The implementing agent is
-# told to leave its work in the working tree; this loop stages it, gates it on
-# the test command, has it reviewed, and makes the commit itself. Reviewing after
-# the commit instead -- which is what this used to do -- meant a review could
-# only ask for an amendment, so an issue that failed review twice went back
-# onto the queue while its commit stayed in the branch, and the next run built
-# a second commit for the same issue. There is nothing to disown if nothing was
-# committed.
-#
-# The commit is made by pj-commit in its own process rather than by the
-# implementing agent, so "exactly one commit per issue" doesn't rest on an
-# agent having followed an instruction.
-#
-# Each review runs as a separate `claude -p` process, not a subagent of the
-# implementing session. A reviewer that shares context with the author has
-# already been told why every decision was right, and reliably agrees. There
-# are two lenses, in two processes: pj-review for the spec and correctness,
-# then pj-review-quality for how the code reads. Their findings are printed,
-# not just their verdicts: a review whose substance lives only in a file
-# nobody is watching is indistinguishable from one that never ran.
-#
-# A `changes-requested` from either lens gets up to two remediation passes,
-# each followed by the test gate and both lenses again. Still
-# changes-requested after the second, the run stops for a human with the work
-# left staged.
+# test-first (pj-tdd), gate it on the test command, review it in two fresh
+# `claude -p` processes -- pj-review for the spec and correctness, then
+# pj-review-quality for how the code reads -- and commit it via pj-commit only
+# once both approve: exactly one commit per issue, made by this loop, never by
+# the implementing agent. Stops on the first thing that doesn't go cleanly.
 #
 # Usage: pj-run-issues [--max-issues N] [--test-cmd CMD] [--no-review]
 #                      [--dry-run] [--plain] [--on-current] [--force]
@@ -42,156 +14,45 @@
 #
 #   --max-issues N  Stop after N issues (default: drain the queue).
 #   --test-cmd CMD  Command that gates the run, run with `sh -c` from the
-#                   project root (default: .pj/test, else discovered, see
-#                   below).
+#                   project root (default: see below).
 #   --no-review     Skip both review lenses, and the whole-stack review of a
 #                   stacked run (its per-layer gate still runs). For a first
 #                   smoke test only.
 #   --dry-run       Print the plan -- which issues, in what order -- and exit
 #                   without invoking anything.
-#   --plain         Print each agent's final message instead of its live event
-#                   stream. The escape hatch, see below.
+#   --plain         Print each agent's final message instead of its live,
+#                   labeled event stream.
 #   --on-current    In stack mode, start a new stack on the checked-out
-#                   branch instead of the plan's trunk. The handoff then says
-#                   how to point it at the trunk before publishing.
-#   --force         Run outside a sandbox. See below; you almost certainly
-#                   don't want this.
+#                   branch instead of the plan's trunk.
+#   --force         Run outside a sandbox. You almost certainly don't want
+#                   this.
 #
-# Every line of output is labeled with the agent that produced it -- `tdd`
-# while pj-tdd implements, `rev` and `qual` while the two reviewers read,
-# `fix` during a remediation pass, `gate` for the test command, `git` while
-# pj-commit writes the commit, `loop` for the loop's own decisions -- and
-# colored to match. Several agents and their subagents write to one terminal
-# over a run of hours; an unlabeled stream of that is not
-# something anyone can audit afterwards, which defeats the point of watching an
-# unattended run at all.
+# Run it from the project root -- the directory holding `issues/`, which has
+# to be gitignored -- on a clean working tree. The gate is the first of:
+# --test-cmd; an executable ./.pj/test; `make test`; the one
+# `make -C <dir> test` below the project root; pj-affected-tests when there
+# are several (agents/lib/gate.sh). A run that ends clean runs it once more
+# with PJ_TEST_SCOPE=all, the full sweep.
 #
-# --plain gives up the stream and goes back to printing only each agent's final
-# message. It exists for one failure this repo can't control: a claude release
-# whose stream-json schema the renderer doesn't understand yet would turn every
-# line into an unparsed passthrough.
+# A `changes-requested` review gets up to two remediation passes.
 #
-# The project is the directory this is run from, not the enclosing git
-# repository's root. In a monorepo those aren't the same thing, and the repo
-# root is the wrong answer: it holds neither this project's issues nor its
-# tests. `issues/` has to be in that directory.
+# Stack mode: issues cut from a plan (they carry `## Branch`) are each built
+# on their own gh stack layer, in plan order. The run refuses to start if the
+# plan isn't approved, gh-stack is missing, or the trunk isn't a local branch.
+# Once the plan's queue is drained the stack is verified (pj-stack-verify) and
+# reviewed whole (pj-review-stack); blocking findings are fixed in the layer
+# that owns them, followed by exactly one re-review. An approved stack gets its
+# test plan finalized and a handoff instead of the usual closing lines.
+# Publishing stays yours.
 #
-# The gate is a command, always run from the project root. Issues and the PRD
-# live at the project root because that's where the paths written inside them
-# resolve, while in a monorepo the Makefile belongs to one subproject further
-# down -- so the command can reach wherever the suite is, e.g.
-# `make -C backend test`, or several suites joined with `&&`. The loop never
-# needs to know what a package is. The gate is the first of these that applies:
+# Children get PJ_TEST_CMD, PJ_PROJECT_ROOT and PJ_RUN_ISSUES=1, and the
+# sessions that write code (tdd, fix) PJ_STOP_TESTS=1; GH_TOKEN, GITHUB_TOKEN
+# and AWS_* are stripped. Logs land in issues/runs/<timestamp>/.
 #
-#   1. --test-cmd CMD, which wins over everything
-#   2. ./.pj/test, an executable script the project commits at its root
-#   3. `make test`, when the project root has a `test` target
-#   4. `make -C <dir> test`, when exactly one is found in the tree below
-#   5. pj-affected-tests, when several are: each issue is gated on the suites
-#      covering what it changed, wherever in the tree that is
-#   6. none of those: refused
-#
-# Arm 5 is what lets a monorepo run need no flag at all, when one run's issues
-# touch several packages and no single suite could gate them all. .pj/test is
-# for a project whose gate is something else. One that exists but isn't
-# executable is refused, not skipped -- falling through would mean an
-# unattended run gated on tests the project didn't choose.
-#
-# A run that would end clean first runs the gate once more, from the same root,
-# with PJ_TEST_SCOPE=all in its environment: the full sweep. A gate that
-# selects suites by what changed can't see one package's change breaking
-# another's suite, and the sweep is what keeps "the run ended clean" meaning
-# the whole tree is green. It is an environment variable rather than an
-# argument so a gate that ignores it -- a plain `make test`, a hand-written
-# .pj/test -- just runs what it always runs. A red sweep exits non-zero and
-# leaves the run's commits in place: each was reviewed and green on its own,
-# and rewinding them would destroy the one-issue-per-commit history. There is
-# no sweep when nothing was completed, or when the run stopped early on an
-# issue.
-#
-# Refuses to run outside a spawned sandbox unless --force. This is an
-# unattended agent with --dangerously-skip-permissions: the VM is what makes
-# that a reasonable thing to do rather than a reckless one.
-#
-# Strips GH_TOKEN, GITHUB_TOKEN and every AWS_* variable from the environment
-# it hands to its children, even in a VM spawned with --with-creds. An
-# autonomous coding run needs to read and write the worktree; it does not need
-# to be able to push to arbitrary repositories or reach a cloud account, and a
-# credential that isn't in the environment can't be exfiltrated by a prompt
-# injection sitting in the repo it was pointed at.
-#
-# Sets PJ_STOP_TESTS=1 for the sessions that write code -- implementing (tdd)
-# and fixing (fix) -- which arms the Stop hook: such a session cannot finish
-# while the gate is red. Reviewers, the commit, the stack review and the test
-# plan run without it: they change no code, so a red gate is not theirs to
-# fix, and each would otherwise pay for a full gate run on the way out. Every
-# session gets PJ_TEST_CMD and PJ_PROJECT_ROOT, so that hook runs the same
-# command from the same place this loop does -- the agent's own working
-# directory is the project root, which in a monorepo has no Makefile, and the
-# hook skips silently when it finds none. The session-start hook reads the same
-# PJ_TEST_CMD to tell the agent what its gate is. PJ_PROJECT_ROOT is exported
-# to the gate too, so pj-affected-tests selects suites from this project.
-#
-# `issues/` has to be gitignored: the loop stages with `git add -A`, and its
-# run logs under issues/runs/ would otherwise land in every issue's commit.
-# A run whose issues/ isn't ignored is refused before anything starts.
-#
-# Exits 0 when the queue drains or --max-issues is reached, and 1 whenever the
-# run stops on an issue, so a caller can tell a finished run from a stopped one.
-# An issue stopped on after pj-tdd filed it under issues/done/, with no commit
-# made for it, is moved back to issues/, so a later run picks it up again.
-#
-# Stack mode. When the queue was cut from a plan (its issues carry `## Branch`),
-# each issue is built on its own gh stack branch, one layer per issue, in plan
-# order, and still gets exactly one commit. Before anything runs, the loop
-# refuses if the plan isn't approved, the gh-stack extension isn't
-# available, or pj-issues validate finds a layer's branch can't be created
-# because an existing branch is one of its parent paths. Per issue: a branch the stack already has is
-# checked out (a run resumed after a stop carries on where it left off, never
-# duplicating or reordering a layer); otherwise the first layer starts the
-# stack on the plan's trunk with `gh stack init --base <trunk>`, whatever
-# branch is checked out (a run that leaves the checked-out branch's own
-# commits out of the stack says so). The trunk has to be a local branch,
-# checked before anything runs. --on-current starts it on the checked-out
-# branch instead, refused on a detached HEAD. Later layers go on top
-# with `gh stack top` and
-# `gh stack add`. Every gh call reads
-# /dev/null, and a failing one stops the run. The end-of-run sweep runs on the
-# top layer. Publishing the stack stays the human's step.
-#
-# Once a stacked run has drained its plan's queue and the full sweep passes,
-# the whole stack is checked before the run ends: pj-stack-verify runs the gate
-# on every layer, then pj-review-stack reviews the whole diff, trunk to top,
-# against the PRD, the plan and every per-layer review, in its own process
-# under the `stak` label. A failing layer stops the run with exit 1. On
-# `changes-requested`, each blocking finding is fixed in the layer that owns
-# it, bottom to top: a fix agent (`fix`), the gate, one extra commit by
-# pj-commit with a `Review:` trailer (`git`), then `gh stack rebase --upstack
-# --no-trunk`. Then pj-stack-verify again and exactly one re-review; still
-# `changes-requested` stops the run with every fix committed. There is no
-# second fix wave. The stack review is skipped,
-# saying why, when the run stopped early or --max-issues left plan issues open;
-# under --no-review the per-layer gate still runs and only the review is
-# skipped.
-#
-# A stacked run that ends with an approved stack review finalizes the plan's
-# test plan with pj-write-test-plan (label `docs`; it must come out
-# `Status: final`, the repository untouched) and prints a handoff instead of
-# the usual closing lines: each layer bottom to top with its commit and both
-# review verdicts, the stack review, the verify result, the test plan and its
-# MT/EC cases, and `gh stack submit` as the next command (or, inside a
-# sandbox, pj-sbx-publish on the host). The stack's record lives in the shared
-# git directory, so the host already has it. A stack built on a branch other
-# than the plan's trunk (--on-current) gets `gh stack unstack --local` and
-# `gh stack init --base <trunk> <layers>` first, to point it at the trunk.
-# Publishing stays the human's step.
-#
-# Sets PJ_RUN_ISSUES=1 too, a separate marker meaning "an unattended loop run":
-# the guard hook refuses to publish a stack (gh stack submit, push, sync,
-# merge, link, unstack) under it, even on the host, because publishing is the
-# human's step after reading the layers. PJ_STOP_TESTS isn't reused for this --
-# it means "arm the Stop hook", and one variable meaning two things is how one
-# of them gets switched off by accident.
+# Exits 0 when the queue drains or --max-issues is reached, 1 when the run
+# stops on something; an issue stopped on before its commit is moved back
+# from issues/done/ to issues/. The README's "Autonomous implementation loop"
+# has the rest.
 
 # The whole script is one brace group ending in `exit`, so sh parses all of it
 # before running any of it. A run lasts hours and reads this file through the
@@ -224,30 +85,11 @@ GLYPH_SUB='↳'
 term_width="$(tput cols 2>/dev/null || true)"
 [ -n "$term_width" ] || term_width=100
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
-	esac
-done
+sandbox_help_prescan "$SOURCE" "$@"
 
-# A fatal refusal keeps the program name rather than a phase label: it may
-# arrive through pj-sbx-run's ssh hop, where "which command said this" is the
-# first thing you need to know.
-fail() {
-	printf "%spj-run-issues:%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
-	exit 1
-}
-
-# phase_color LABEL -- the color a phase's lines are printed in.
-#
-# sandbox/lib/color.sh owns the palette, so that the escape sequence for
-# "yellow" is decided in one place for every pj- command. The renderer keeps a
-# matching table of its own, since it is a separate process and threading the
-# codes through argv would be worse than restating three constants -- if one
-# side's shades move, move the other's.
+# phase_color LABEL -- the color a phase's lines are printed in, from
+# sandbox/lib/color.sh's palette. Mirrored by LABEL_COLORS in
+# agents/lib/stream_render.py: change one, change the other.
 phase_color() {
 	case "$1" in
 		tdd) printf '%s' "$C_GREEN" ;;
@@ -299,12 +141,10 @@ say_sub() {
 
 # say_verdict VERDICT_FILE WANT LABEL
 #
-# Puts the review's own words on the console. The loop used to read only the
-# first line of this file and print "changes requested", leaving the findings --
-# the entire substance of the review -- visible nowhere but a file nobody was
-# watching. That made an enforced review look like a skipped one, and gave no
-# way to judge whether the remediation pass that followed had addressed the
-# thing that was actually wrong.
+# Puts the review's own words on the console, not just its verdict: findings
+# visible only in a file nobody is watching make an enforced review look like
+# a skipped one, and leave no way to judge whether the remediation pass that
+# followed addressed what was actually wrong.
 #
 # WANT is `reviewed` or `findings`. On a clean verdict only the `## Reviewed`
 # line is worth printing: it names the sha and whether the reviewer ran the
@@ -339,19 +179,26 @@ run_lens() {
 	lens_skill="$2"
 	lens_file="$3"
 
-	run_claude "Use the $lens_skill skill to review the implementation of
+	run_claude_or_stop "Use the $lens_skill skill to review the implementation of
 issues/done/$issue_name. It is not committed: the work under review is the
 staged change, which 'git diff --cached' shows in full, including new files.
 
 Write your verdict to $lens_file. Review only; do not change any code, and
 do not commit -- this loop commits once both reviews approve." \
-		"$4" "$lens_label" || {
-		say_phase "$lens_label" "claude exited non-zero during $lens_skill on $issue_name -- stopping"
-		log "stopped: claude failed in $lens_skill on $issue_name"
-		exit 1
-	}
+		"$4" "$lens_label" "during $lens_skill on $issue_name" "in $lens_skill on $issue_name"
 
 	judge_verdict "$lens_label" "$lens_file" "$lens_skill" "$issue_name"
+}
+
+# verdict_of FILE -- the verdict a review file records on its first line,
+# `Verdict: <verdict>`: nothing when that line isn't shaped like one, and
+# `missing` when there is no file.
+verdict_of() {
+	if [ -f "$1" ]; then
+		sed -n '1s/^Verdict: //p' "$1"
+	else
+		echo missing
+	fi
 }
 
 # judge_verdict LABEL VERDICT_FILE SKILL SUBJECT
@@ -375,14 +222,15 @@ judge_verdict() {
 	lens_line="$(head -1 "$lens_file")"
 	log "$lens_skill verdict for $lens_subject: $lens_line"
 
-	case "$lens_line" in
+	# Matched as the whole first line the review skills write, which is the
+	# contract agents/test/skill_contracts_test.sh holds them to.
+	lens_verdict="$(verdict_of "$lens_file")"
+	case "Verdict: $lens_verdict" in
 		"Verdict: approved")
-			lens_verdict=approved
 			say_ok "$lens_label" "approved"
 			say_verdict "$lens_file" reviewed "$lens_label"
 			;;
 		"Verdict: changes-requested")
-			lens_verdict=changes-requested
 			say_bad "$lens_label" "changes requested"
 			say_verdict "$lens_file" findings "$lens_label"
 			;;
@@ -628,15 +476,43 @@ run_claude() {
 	return "$claude_status"
 }
 
+# run_claude_or_stop PROMPT LOGFILE PHASE DOING LOGGED [return]
+#
+# run_claude, stopping the run if claude fails: says "claude exited non-zero
+# DOING -- stopping" under PHASE, logs "stopped: claude failed LOGGED", and
+# exits 1, which the EXIT trap turns into putting an in-flight issue back.
+# With a sixth argument of `return` it returns 1 instead, for a caller that
+# ends the run its own way.
+run_claude_or_stop() {
+	run_claude "$1" "$2" "$3" && return 0
+	say_phase "$3" "claude exited non-zero $4 -- stopping"
+	log "stopped: claude failed $5"
+	[ "${6:-}" != return ] || return 1
+	exit 1
+}
+
+# rewind_if_committed PHASE SAY LOGGED
+#
+# An agent told not to commit that committed anyway is rewound rather than
+# refused: the content is all still there, and collapsing it back into the
+# working tree (`git reset --soft` to $commit_before) keeps one path through
+# the rest of the loop -- gate, review, then exactly one commit made here.
+# Refusing instead would strand finished work. Says SAY under PHASE and logs
+# LOGGED when it rewinds; does nothing when HEAD hasn't moved.
+rewind_if_committed() {
+	[ "$(git rev-parse HEAD)" != "$commit_before" ] || return 0
+	say_phase "$1" "$2"
+	log "$3"
+	git reset --soft "$commit_before" >/dev/null
+}
+
 # make_test_gate LOGFILE [SCOPE] -> 0 pass, 1 fail
 #
-# The gate suite, as one line. Until now it printed nothing at all: the run's
-# only real check that the work works was the one part of the run you couldn't
-# watch. A green gate should cost a glance; a red one has to show why on the
-# spot, because the reason the run just stopped is in that output and nobody
-# should have to go find a log for it. The full output goes to LOGFILE either
-# way, and only the tail is printed -- a suite with a thousand lines of chatter
-# would otherwise bury the failure it just reported as thoroughly as silence.
+# The gate suite, as one line: a green gate costs a glance, and a red one
+# shows why on the spot, since the reason the run just stopped is in that
+# output. The full output goes to LOGFILE either way, and only the tail is
+# printed -- a suite with a thousand lines of chatter would otherwise bury the
+# failure as thoroughly as silence.
 #
 # SCOPE is exported as PJ_TEST_SCOPE when given, and removed otherwise -- a
 # PJ_TEST_SCOPE=all inherited from whatever launched the loop would otherwise
@@ -729,14 +605,14 @@ existing_plan_layer() {
 prepare_layer() {
 	layer_branch="$1"
 
-	stack_json="$(gh stack view --json </dev/null 2>/dev/null)" || stack_json=""
+	stack_json="$(pj_stack_json 2>/dev/null)" || stack_json=""
 	if [ -z "$stack_json" ] && resume_branch="$(existing_plan_layer)"; then
 		say_phase git "checking out $resume_branch, an existing layer branch of the plan, to find the stack it belongs to"
 		git checkout -q "$resume_branch" || {
 			log "stopped: couldn't check out $resume_branch"
 			fail "couldn't check out $resume_branch"
 		}
-		stack_json="$(gh stack view --json </dev/null 2>/dev/null)" || {
+		stack_json="$(pj_stack_json 2>/dev/null)" || {
 			log "stopped: $resume_branch exists, but gh stack doesn't place it in a stack"
 			fail "$resume_branch, a layer of $plan_ref, already exists, but 'gh stack view' doesn't place it in a stack -- starting a new stack would build a second one beside it. Adopt the existing layers with 'gh stack init --base $stack_trunk <layers>', or delete them, and run again."
 		}
@@ -784,7 +660,7 @@ prepare_layer() {
 # the plan's trunk, or the branch that was checked out when the stack began.
 # Falls back to the plan's trunk if gh-stack can't say.
 stack_base() {
-	gh stack view --json </dev/null 2>/dev/null | pj_stack_trunk 2>/dev/null || printf '%s\n' "$stack_trunk"
+	pj_stack_json 2>/dev/null | pj_stack_trunk 2>/dev/null || printf '%s\n' "$stack_trunk"
 }
 
 # require_one_commit WHAT NOUN -- exactly one new commit since $commit_before,
@@ -855,7 +731,7 @@ while :; do
 	issue_log="$run_dir/$issue_slug.log"
 
 	# A stacked issue is built on its own layer. Issues without a branch
-	# take none of this and make no gh calls, exactly as before stack mode.
+	# take none of this and make no gh calls.
 	issue_branch="$(pj_issues_branch "$issue_path")"
 	if [ -n "$issue_branch" ]; then
 		[ -n "$stack_trunk" ] || fail "$issue_name is a stack layer, but the run didn't start in stack mode -- run pj-issues validate"
@@ -870,16 +746,15 @@ while :; do
 	commit_before="$(git rev-parse HEAD)"
 	in_flight="$issue_name"
 
-	run_claude "Use the pj-tdd skill to implement exactly this one issue: $issue_path
+	run_claude_or_stop "Use the pj-tdd skill to implement exactly this one issue: $issue_path
 
 Follow that skill's procedure literally, including the red-green-refactor loop
 and its rules about stopping rather than expanding scope.
 
 Do not commit. Leave your work uncommitted in the working tree: it is reviewed
 before it is committed, and this loop makes the commit itself once the review
-passes. Do not start any other issue. Do not push." "$issue_log" tdd || {
-		say_phase tdd "claude exited non-zero while implementing $issue_name -- stopping"
-		log "stopped: claude failed on $issue_name"
+passes. Do not start any other issue. Do not push." "$issue_log" tdd \
+		"while implementing $issue_name" "on $issue_name" return || {
 		stopped_early=1
 		break
 	}
@@ -894,15 +769,9 @@ passes. Do not start any other issue. Do not push." "$issue_log" tdd || {
 		break
 	fi
 
-	# An implementation that committed anyway is rewound rather than refused:
-	# the content is all still there, and collapsing it back into the working
-	# tree keeps one path through the rest of the loop -- review, then exactly
-	# one commit made here. Refusing instead would strand finished work.
-	if [ "$(git rev-parse HEAD)" != "$commit_before" ]; then
-		say_phase tdd "$issue_name was committed despite the instruction not to -- rewinding so the review sees it before it lands"
-		log "rewound a premature commit for $issue_name"
-		git reset --soft "$commit_before" >/dev/null
-	fi
+	rewind_if_committed tdd \
+		"$issue_name was committed despite the instruction not to -- rewinding so the review sees it before it lands" \
+		"rewound a premature commit for $issue_name"
 
 	# Staged rather than left loose so that one command -- `git diff --cached`
 	# -- shows the reviewer every change including new files, which a plain
@@ -925,12 +794,10 @@ passes. Do not start any other issue. Do not push." "$issue_log" tdd || {
 
 	# --- review, in a context that didn't write the code -------------------
 	#
-	# Before the commit, not after it. A review that runs afterwards can only
-	# ever ask for an amendment, which means the queue and the history can
-	# disagree about whether an issue is done -- and they did: an issue that
-	# failed review twice went back to the queue while its commit stayed in
-	# the branch, so a later run built a second commit for the same issue.
-	# Nothing to back out if nothing was committed.
+	# Before the commit, not after it: a review of committed work could only
+	# ask for an amendment, and an issue it never cleared would leave a commit
+	# behind while going back onto the queue. Nothing is committed until both
+	# lenses approve, so there is nothing to back out.
 
 	# Two lenses, each in its own process: pj-review for the spec and
 	# correctness, pj-review-quality for how the code reads. The issue goes
@@ -961,9 +828,8 @@ passes. Do not start any other issue. Do not push." "$issue_log" tdd || {
 		if [ "$remediations" -ge "$max_remediations" ]; then
 			say_phase rev "still changes-requested after $remediations remediation passes -- stopping for a human"
 			log "stopped: $issue_name unresolved after $remediations remediation passes"
-			# The work stays staged in the tree, unreviewed and uncommitted,
-			# which is exactly what it is -- there is no commit to disown,
-			# because none was ever made.
+			# The work stays staged in the tree, unapproved and uncommitted,
+			# which is exactly what it is.
 			restore_issue
 			say_phase rev "the work is left staged and uncommitted in the working tree; $verdict_file and $quality_file say what is wrong"
 			exit 1
@@ -973,7 +839,7 @@ passes. Do not start any other issue. Do not push." "$issue_log" tdd || {
 		say_phase fix "remediation pass $remediations of $max_remediations"
 		log "remediating $issue_name (pass $remediations)"
 
-		run_claude "The reviews in $verdict_file and $quality_file requested changes to your
+		run_claude_or_stop "The reviews in $verdict_file and $quality_file requested changes to your
 implementation of issues/done/$issue_name, which is staged but not committed.
 Read both. Fix every [blocking] finding. Fix a [note] only where it is cheap
 and clearly right. Leave [pre-existing] findings alone: they aren't this
@@ -981,17 +847,12 @@ change's to fix, and changing that code would be unrequested scope, which the
 next review blocks on. Keep the test suite green.
 
 Do not commit and do not push: this loop commits once both reviews pass." \
-			"$run_dir/$issue_slug.remediate.log" fix || {
-			say_phase fix "claude exited non-zero while remediating $issue_name -- stopping"
-			log "stopped: claude failed remediating $issue_name"
-			exit 1
-		}
+			"$run_dir/$issue_slug.remediate.log" fix \
+			"while remediating $issue_name" "remediating $issue_name"
 
-		if [ "$(git rev-parse HEAD)" != "$commit_before" ]; then
-			say_phase fix "the remediation committed despite the instruction not to -- rewinding"
-			log "rewound a premature commit while remediating $issue_name"
-			git reset --soft "$commit_before" >/dev/null
-		fi
+		rewind_if_committed fix \
+			"the remediation committed despite the instruction not to -- rewinding" \
+			"rewound a premature commit while remediating $issue_name"
 
 		git add -A
 
@@ -1012,16 +873,13 @@ Do not commit and do not push: this loop commits once both reviews pass." \
 	# "Implement 003-slice" would not survive being read back in a month.
 	say_phase git "committing $issue_name"
 
-	run_claude "Use the pj-commit skill to make exactly one commit for the
+	run_claude_or_stop "Use the pj-commit skill to make exactly one commit for the
 staged work implementing issues/done/$issue_name. It has already been
 implemented, tested and reviewed; your job is the commit and its message.
 
 Do not change any code. Do not push." \
-		"$run_dir/$issue_slug.commit.log" git || {
-		say_phase git "claude exited non-zero while committing $issue_name -- stopping"
-		log "stopped: claude failed committing $issue_name"
-		exit 1
-	}
+		"$run_dir/$issue_slug.commit.log" git \
+		"while committing $issue_name" "committing $issue_name"
 
 	require_one_commit "$issue_name" issue
 	in_flight=""
@@ -1086,15 +944,12 @@ run_stack_review() {
 
 	say_phase stak "reviewing the whole stack, $review_base...$top_branch"
 	rm -f "$stack_file"
-	run_claude "Use the pj-review-stack skill to review the whole stack built from
+	run_claude_or_stop "Use the pj-review-stack skill to review the whole stack built from
 $plan_ref: every layer from $review_base up to $top_branch, which is checked out.
 
 Write your verdict to $stack_file. Review only: do not change any code, do not
-commit, and do not publish the stack." "$run_dir/stack-review.log" stak || {
-		say_phase stak "claude exited non-zero during the stack review -- stopping"
-		log "stopped: claude failed in pj-review-stack"
-		exit 1
-	}
+commit, and do not publish the stack." "$run_dir/stack-review.log" stak \
+		"during the stack review" "in pj-review-stack"
 
 	judge_verdict stak "$stack_file" pj-review-stack "the stack"
 }
@@ -1114,13 +969,8 @@ fix_stack() {
 		exit 1
 	fi
 
-	if ! stack_json="$(gh stack view --json </dev/null 2>&1)"; then
-		say_phase git "'gh stack view --json' failed -- stopping"
-		printf '%s\n' "$stack_json" | sed 's/^/             /'
-		log "stopped: 'gh stack view --json' failed: $stack_json"
-		exit 1
-	fi
-	stack_layers="$(printf '%s' "$stack_json" | pj_stack_layers)" || fail "couldn't parse 'gh stack view --json'"
+	run_gh stack view --json
+	stack_layers="$(printf '%s' "$gh_output" | pj_stack_layers)" || fail "couldn't parse 'gh stack view --json'"
 
 	# Split on the tab by hand: `IFS=<tab> read` treats a tab as whitespace and
 	# would swallow the empty owner of a finding with no Layer: line.
@@ -1151,24 +1001,19 @@ FINDINGS
 		git checkout -q "$layer" || fail "couldn't check out $layer"
 		commit_before="$(git rev-parse HEAD)"
 
-		run_claude "The whole-stack review in $stack_file requested changes in stack layer
+		run_claude_or_stop "The whole-stack review in $stack_file requested changes in stack layer
 $layer, which is checked out. Fix these findings, and only these, in this
 layer -- a fix here reaches every layer above it once this loop rebases them:
 
 $layer_findings
 
 Keep the test suite green. Do not commit, and do not push or publish anything:
-this loop commits the fix itself." "$run_dir/stack-fix-$layer_slug.log" fix || {
-			say_phase fix "claude exited non-zero while fixing $layer -- stopping"
-			log "stopped: claude failed fixing $layer"
-			exit 1
-		}
+this loop commits the fix itself." "$run_dir/stack-fix-$layer_slug.log" fix \
+			"while fixing $layer" "fixing $layer"
 
-		if [ "$(git rev-parse HEAD)" != "$commit_before" ]; then
-			say_phase fix "the fix on $layer was committed despite the instruction not to -- rewinding"
-			log "rewound a premature commit while fixing $layer"
-			git reset --soft "$commit_before" >/dev/null
-		fi
+		rewind_if_committed fix \
+			"the fix on $layer was committed despite the instruction not to -- rewinding" \
+			"rewound a premature commit while fixing $layer"
 
 		git add -A
 
@@ -1179,16 +1024,13 @@ this loop commits the fix itself." "$run_dir/stack-fix-$layer_slug.log" fix || {
 		fi
 
 		say_phase git "committing the fix on $layer"
-		run_claude "Use the pj-commit skill to make exactly one commit for the staged
+		run_claude_or_stop "Use the pj-commit skill to make exactly one commit for the staged
 stack-review fix on layer $layer. It is a stack-review fix, not an issue: end
 the message with the trailer 'Review: $stack_file' instead of an Issue:
 trailer.
 
-Do not change any code. Do not push." "$run_dir/stack-fix-$layer_slug.commit.log" git || {
-			say_phase git "claude exited non-zero while committing the fix on $layer -- stopping"
-			log "stopped: claude failed committing the fix on $layer"
-			exit 1
-		}
+Do not change any code. Do not push." "$run_dir/stack-fix-$layer_slug.commit.log" git \
+			"while committing the fix on $layer" "committing the fix on $layer"
 
 		require_one_commit "the fix on $layer" "stack-review fix"
 		say_ok loop "committed the fix on $layer as $(git rev-parse --short HEAD)"
@@ -1232,15 +1074,12 @@ finalize_test_plan() {
 	tree_before="$(git status --porcelain)"
 
 	say_phase docs "finalizing the test plan, $test_plan_ref"
-	run_claude "Use the pj-write-test-plan skill in finalize mode on $test_plan_ref:
+	run_claude_or_stop "Use the pj-write-test-plan skill in finalize mode on $test_plan_ref:
 the stack built from $plan_ref has been reviewed and approved. Fill it in from
 the recorded reviews and the layers' commits, as the skill says.
 
-Change nothing but the test plan, and do not commit." "$run_dir/test-plan.log" docs || {
-		say_phase docs "claude exited non-zero while finalizing the test plan -- stopping"
-		log "stopped: claude failed finalizing $test_plan_ref"
-		exit 1
-	}
+Change nothing but the test plan, and do not commit." "$run_dir/test-plan.log" docs \
+		"while finalizing the test plan" "finalizing $test_plan_ref"
 
 	test_plan_status="$(pj_issues_doc_status "$test_plan_file" 2>/dev/null || true)"
 	if [ "$test_plan_status" != final ]; then
@@ -1255,15 +1094,6 @@ Change nothing but the test plan, and do not commit." "$run_dir/test-plan.log" d
 	fi
 }
 
-# review_verdict FILE -- a review file's verdict, or `missing`.
-review_verdict() {
-	if [ -f "$1" ]; then
-		sed -n '1s/^Verdict: //p' "$1"
-	else
-		echo missing
-	fi
-}
-
 # print_handoff -- the end of a stacked run: what was built and checked, what
 # is left for a person to verify, and how to publish. Publishing stays the
 # human's step; this only says what to run.
@@ -1271,7 +1101,7 @@ print_handoff() {
 	say_ok loop "done -- $completed issue(s) completed this run; the stack is built, reviewed and verified"
 	log "finished: $completed issue(s), stack approved"
 
-	handoff_layers="$(gh stack view --json </dev/null 2>/dev/null | pj_stack_layers 2>/dev/null || true)"
+	handoff_layers="$(pj_stack_json 2>/dev/null | pj_stack_layers 2>/dev/null || true)"
 	echo
 	echo "Layers, bottom to top:"
 	layer_number=1
@@ -1289,8 +1119,8 @@ print_handoff() {
 		notes_text=""
 		[ "${notes:-0}" -eq 0 ] || notes_text="  ($notes note(s) carried to the stack review)"
 		printf '  %s  %s  %s  spec: %s  quality: %s%s\n' "$layer_number" "$layer" \
-			"$(git rev-parse --short "$layer")" "$(review_verdict "$spec_file")" \
-			"$(review_verdict "$quality_file")" "$notes_text"
+			"$(git rev-parse --short "$layer")" "$(verdict_of "$spec_file")" \
+			"$(verdict_of "$quality_file")" "$notes_text"
 		layer_number=$((layer_number + 1))
 	done
 

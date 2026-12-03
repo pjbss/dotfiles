@@ -25,6 +25,24 @@ sandbox_script_help() {
 	' "$script_path"
 }
 
+# sandbox_help_prescan SCRIPT_PATH ARGS...
+#
+# Prints SCRIPT_PATH's header (sandbox_script_help) and exits 0 when any of
+# ARGS is `--help` or `-h`, wherever it sits -- so --help answers before
+# anything else in the script gets the chance to refuse.
+sandbox_help_prescan() {
+	help_script="$1"
+	shift
+	for help_arg in "$@"; do
+		case "$help_arg" in
+			--help | -h)
+				sandbox_script_help "$help_script"
+				exit 0
+				;;
+		esac
+	done
+}
+
 # sandbox_comment_block_above FILE LINE_PREFIX
 #
 # Prints the contiguous `#`-prefixed comment block immediately preceding

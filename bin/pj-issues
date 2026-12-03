@@ -3,12 +3,10 @@
 #
 # Queries the local `issues/` tree that pj-plan-issues writes: what's ready to
 # work on, what's blocked on what, and whether the tree is internally
-# consistent. The dependency graph already existed -- as prose in each issue's
-# `## Blocked by` section, with "done" meaning the file had been moved into
-# `issues/done/` -- but nothing could read it, so draining the queue needed a
-# human to hold the whole graph in their head. This makes that same rule
-# executable, without introducing an index or state file that could drift out
-# of sync with the files themselves.
+# consistent. The dependency graph is each issue's `## Blocked by` section,
+# and an issue is done once its file has been moved into `issues/done/`; this
+# reads that rule straight from the files, with no index or state file that
+# could drift out of sync with them.
 #
 # `issues/` is gitignored working state by design, so everything here is
 # recomputed per call and nothing is written back.
@@ -28,9 +26,9 @@
 #             Exits non-zero on any problem.
 #   status    One-line summary, for a SessionStart hook to inject.
 #
-# Run from anywhere inside the repo; the issues directory is resolved relative
-# to the git worktree root (or $PWD outside a repo), not the current
-# directory. Override with $PJ_ISSUES_DIR.
+# Run from anywhere inside the repo: the issues directory is ./issues when
+# there is one, else the git worktree root's (or $PWD's outside a repo).
+# Override with $PJ_ISSUES_DIR.
 
 set -eu
 
@@ -42,14 +40,7 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/color.sh"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
-	esac
-done
+sandbox_help_prescan "$SOURCE" "$@"
 
 . "$DOTFILES_HOME/agents/lib/issues.sh"
 
@@ -68,11 +59,8 @@ else
 	issues_dir="$PWD/issues"
 fi
 
-if [ ! -d "$issues_dir" ]; then
-	printf "%spj-issues:%s no issues directory at '%s' -- run pj-write-prd, pj-write-plan, then pj-plan-issues first\n" \
-		"$C_RED" "$C_RESET" "$issues_dir" >&2
-	exit 1
-fi
+[ -d "$issues_dir" ] ||
+	fail "no issues directory at '$issues_dir' -- run pj-write-prd, pj-write-plan, then pj-plan-issues first"
 
 command_name="${1:-list}"
 

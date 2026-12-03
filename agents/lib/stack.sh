@@ -5,6 +5,15 @@
 # stack order, so the parsing lives once, here. Meant to be sourced; POSIX sh
 # plus python3, which the loop already depends on for its stream renderer.
 
+# pj_stack_json -- `gh stack view --json`, the current stack, for
+# pj_stack_layers and pj_stack_trunk to read. stdin is /dev/null: gh-stack
+# prompts when it thinks it can, and these callers have nobody to answer.
+# Fails, as gh stack view does, when the checked-out branch isn't in a stack;
+# what it says on stderr is the caller's to keep or drop.
+pj_stack_json() {
+	gh stack view --json </dev/null
+}
+
 # pj_stack_layers -- reads `gh stack view --json` on stdin and prints its
 # branch names, one per line, bottom layer first: the order gh-stack v0.3.0
 # lists `branches` in (confirmed against the real extension). Fails on input

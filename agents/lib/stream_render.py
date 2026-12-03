@@ -4,13 +4,12 @@
 Renders one `claude -p --output-format stream-json` event stream into labeled,
 colored, one-line-per-event terminal output for `bin/pj-run-issues`.
 
-The loop used to invoke `claude -p` in its default text mode, which prints
-nothing at all until the phase ends and then emits one undifferentiated blob.
-An unattended run is exactly the case where that is least acceptable: the whole
-reason to watch it is to see, while it happens, that the implementing agent is
-working on the issue you meant and the reviewer is a separate process that
-actually re-read the code. So the loop asks for the event stream instead, and
-this turns it back into something a human can follow.
+`claude -p`'s default text mode prints nothing until the phase ends and then
+one undifferentiated blob. The reason to watch an unattended run is to see,
+while it happens, that the implementing agent is working on the issue you
+meant and the reviewer is a separate process that actually re-read the code,
+so the loop asks for the event stream and this turns it into something a
+human can follow.
 
 Every line carries the label of the agent that produced it (`tdd`, `rev`,
 `fix`, `git`), so three phases scrolling past in one terminal stay distinguishable
@@ -49,10 +48,7 @@ try:
 except (AttributeError, ValueError):
     pass
 
-# Mirrors sandbox/lib/color.sh, which owns this palette for the shell side.
-# Duplicated rather than threaded through argv because this is a separate
-# process and passing six escape strings as arguments would be worse than
-# restating three-byte constants; keep the two in step.
+# Mirrors phase_color in bin/pj-run-issues: change one, change the other.
 LABEL_COLORS = {
     "tdd": "\033[32m",      # green
     "rev": "\033[35m",      # magenta
@@ -67,16 +63,6 @@ LABEL_COLORS = {
 DIM = "\033[2m"
 RED = "\033[31m"
 RESET = "\033[0m"
-
-# Event types that carry no information a human watching a run wants: session
-# bookkeeping, the hook chatter every session start emits, and a rate-limit
-# heartbeat that arrives between every pair of real events.
-DROPPED_SYSTEM_SUBTYPES = {
-    "init",
-    "hook_started",
-    "hook_response",
-    "commands_changed",
-}
 
 
 def _text(value):
@@ -240,8 +226,9 @@ class Renderer:
             self._handle_user(event, nested)
         elif kind == "result":
             self._handle_result(event)
-        # system/rate_limit_event and anything unrecognized: dropped on
-        # purpose. A watcher wants the work, not the session bookkeeping.
+        # Every other event -- all of `system` (init, hook chatter),
+        # `rate_limit_event`, anything unrecognized -- is dropped on purpose:
+        # a watcher wants the work, not the session bookkeeping.
 
     def _handle_assistant(self, event, nested):
         message = event.get("message")

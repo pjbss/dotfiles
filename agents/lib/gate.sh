@@ -4,9 +4,7 @@
 # it. pj-run-issues gates every issue on it, pj-stack-verify runs it on every
 # stack layer, and pj-affected-tests finds package suites with the same
 # discovery -- one copy, so the three can't disagree about what "the suite"
-# is. (pj-affected-tests and pj-run-issues each used to carry their own
-# has_test_target and pruned list.) Meant to be sourced, not executed; POSIX
-# sh. Everything works relative to the current directory, which callers set
+# is. Meant to be sourced, not executed; POSIX sh. Everything works relative to the current directory, which callers set
 # to the project root.
 
 # The directories full of vendored Makefiles nobody means. Discovery never

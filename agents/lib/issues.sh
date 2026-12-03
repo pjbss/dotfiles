@@ -4,12 +4,10 @@
 # `pj-tdd` consumes (agents/skills/pj-plan-issues/SKILL.md defines the file
 # template these functions parse). Meant to be sourced, not executed.
 #
-# Until now that tree was prose only: the dependency graph lived in a
-# `## Blocked by` section, and "is this issue ready" was decided by a human
-# reading whether every blocker file had physically been moved into
-# `issues/done/`. That rule is exactly right -- it just wasn't executable, so
-# nothing could drain the queue unattended, and nothing could tell you a
-# blocker pointed at an issue that never existed.
+# The dependency graph is each issue's `## Blocked by` section, and an issue
+# is ready once every blocker file has been moved into `issues/done/`. These
+# functions make that rule executable, so the queue can be drained
+# unattended and a blocker naming an issue that doesn't exist gets caught.
 #
 # The filesystem stays the source of truth: no index, no database, no state
 # file to fall out of sync. `issues/` is deliberately gitignored working state,
