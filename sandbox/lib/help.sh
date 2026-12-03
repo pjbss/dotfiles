@@ -2,15 +2,17 @@
 #
 # Shared plumbing for the `pj-*` commands: `--help` text read from each
 # script's own header comment (so usage can't drift from a separate string),
-# and the one-line summaries `pj-help` indexes. Meant to be sourced, not
-# executed directly.
+# the one-line summaries `pj-help` indexes, and sandbox_fail, the one way they
+# all report a fatal error. Meant to be sourced, not executed directly --
+# after color.sh, whose C_RED/C_RESET sandbox_fail uses when they're set.
 
 # sandbox_wants_help ARGS...
 #
-# True if --help or -h is anywhere among ARGS.
+# True if --help or -h is anywhere among ARGS, wherever it sits -- so a
+# command can answer --help before anything else gets the chance to refuse.
 sandbox_wants_help() {
-	for arg in "$@"; do
-		case "$arg" in
+	for help_arg in "$@"; do
+		case "$help_arg" in
 			--help | -h) return 0 ;;
 		esac
 	done
@@ -38,24 +40,6 @@ sandbox_script_help() {
 		/^#/ { sub(/^# ?/, ""); print; next }
 		{ exit }
 	' "$script_path"
-}
-
-# sandbox_help_prescan SCRIPT_PATH ARGS...
-#
-# Prints SCRIPT_PATH's header (sandbox_script_help) and exits 0 when any of
-# ARGS is `--help` or `-h`, wherever it sits -- so --help answers before
-# anything else in the script gets the chance to refuse.
-sandbox_help_prescan() {
-	help_script="$1"
-	shift
-	for help_arg in "$@"; do
-		case "$help_arg" in
-			--help | -h)
-				sandbox_script_help "$help_script"
-				exit 0
-				;;
-		esac
-	done
 }
 
 # sandbox_comment_block_above FILE LINE_PREFIX

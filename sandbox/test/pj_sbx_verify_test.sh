@@ -69,6 +69,19 @@ run_in_repo "$VERIFY"
 assert_exit_code 1 "$rc" "pj-sbx-verify with no task name exits 1"
 assert_contains "$out" "Usage: pj-sbx-verify" "pj-sbx-verify with no task name prints usage"
 
+run_in_repo "$VERIFY" --bogus
+assert_exit_code 1 "$rc" "pj-sbx-verify refuses an unknown option"
+assert_contains "$out" "pj-sbx-verify: unknown option: --bogus" "pj-sbx-verify names the unknown option"
+assert_contains "$out" "Usage: pj-sbx-verify" "pj-sbx-verify prints usage for an unknown option"
+
+: > "$vm_config"
+run_in_repo "$TEARDOWN" some-task --froce
+assert_exit_code 1 "$rc" "pj-sbx-teardown refuses an unknown option"
+assert_contains "$out" "pj-sbx-teardown: unknown option: --froce" "pj-sbx-teardown names the unknown option"
+assert_contains "$out" "Usage: pj-sbx-teardown" "pj-sbx-teardown prints usage for an unknown option"
+assert_ok "pj-sbx-teardown with an unknown option tears nothing down" test -e "$vm_config"
+rm -f "$vm_config"
+
 # --- a sandbox with no recorded manifest cannot be verified ---
 
 run_in_repo "$VERIFY" some-task

@@ -415,6 +415,26 @@ assert_exit_code 1 "$spawn_rc" "spawn refuses a --from that isn't a commit"
 assert_contains "$spawn_output" "no-such-ref" "spawn's bad --from error names the ref"
 assert_not_ok "spawn creates no branch for a bad --from" git -C "$repo" rev-parse --verify --quiet refs/heads/bad-from-task
 
+# --- an unknown option is refused, never taken for the task name ---
+#
+# `--template none` so that, were the flag taken for the task, spawn would get
+# as far as the stubbed limactl.
+
+for unknown_args in "--base x" "--bogus"; do
+	unknown_flag="${unknown_args%% *}"
+	branches_before="$(git -C "$repo" for-each-ref --format='%(refname)' refs/heads)"
+	worktrees_before="$(git -C "$repo" worktree list --porcelain)"
+	limactl_calls_before="$(cat "$fixture_root/limactl-calls" 2>/dev/null || true)"
+	# shellcheck disable=SC2086 # split on purpose: one word per argument
+	run_spawn_in "$repo" $unknown_args --template none
+	assert_exit_code 1 "$spawn_rc" "spawn refuses $unknown_args"
+	assert_contains "$spawn_output" "pj-sbx-spawn: unknown option: $unknown_flag" "spawn names the unknown option in $unknown_args"
+	assert_contains "$spawn_output" "Usage: pj-sbx-spawn <task-name>" "spawn prints its usage line for $unknown_args"
+	assert_eq "$branches_before" "$(git -C "$repo" for-each-ref --format='%(refname)' refs/heads)" "spawn creates no branch for $unknown_args"
+	assert_eq "$worktrees_before" "$(git -C "$repo" worktree list --porcelain)" "spawn creates no worktree for $unknown_args"
+	assert_eq "$limactl_calls_before" "$(cat "$fixture_root/limactl-calls" 2>/dev/null || true)" "spawn never calls limactl for $unknown_args"
+done
+
 # --- default branch checked out on the host: no fast-forward, a warning ---
 
 git_c -C "$fixture_root/seed" commit -q --allow-empty -m "main 3"

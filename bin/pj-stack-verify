@@ -49,32 +49,32 @@ while [ $# -gt 0 ]; do
 			exit 0
 			;;
 		--test-cmd)
-			[ $# -ge 2 ] && [ -n "$2" ] || fail "--test-cmd needs a command, e.g. --test-cmd 'make -C backend test'"
+			[ $# -ge 2 ] && [ -n "$2" ] || sandbox_fail "--test-cmd needs a command, e.g. --test-cmd 'make -C backend test'"
 			test_cmd="$2"
 			shift 2
 			;;
 		*)
-			fail "unknown argument '$1' -- see 'pj-stack-verify --help'"
+			sandbox_fail "unknown argument '$1' -- see 'pj-stack-verify --help'"
 			;;
 	esac
 done
 
-git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 
 command -v gh >/dev/null 2>&1 && gh stack --version </dev/null >/dev/null 2>&1 ||
-	fail "gh stack isn't available -- install the extension with 'gh extension install github/gh-stack'"
+	sandbox_fail "gh stack isn't available -- install the extension with 'gh extension install github/gh-stack'"
 
 [ -z "$(git status --porcelain)" ] ||
-	fail "the working tree is dirty -- checking out each layer would carry the changes along or fail. Commit or stash them first."
+	sandbox_fail "the working tree is dirty -- checking out each layer would carry the changes along or fail. Commit or stash them first."
 
 stack_json="$(pj_stack_json 2>&1)" ||
-	fail "can't read the stack: $(printf '%s' "$stack_json" | tail -n 1)"
+	sandbox_fail "can't read the stack: $(printf '%s' "$stack_json" | tail -n 1)"
 
 # Bottom layer first (agents/lib/stack.sh).
-layers="$(printf '%s' "$stack_json" | pj_stack_layers)" || fail "couldn't parse 'gh stack view --json'"
-[ -n "$layers" ] || fail "the stack has no branches to verify"
+layers="$(printf '%s' "$stack_json" | pj_stack_layers)" || sandbox_fail "couldn't parse 'gh stack view --json'"
+[ -n "$layers" ] || sandbox_fail "the stack has no branches to verify"
 
-pj_gate_resolve "$test_cmd" || fail "$pj_gate_error"
+pj_gate_resolve "$test_cmd" || sandbox_fail "$pj_gate_error"
 test_cmd="$pj_gate_cmd"
 
 here() { git symbolic-ref --quiet --short HEAD || git rev-parse HEAD; }
@@ -98,7 +98,7 @@ trap 'exit 130' INT TERM
 
 total=0
 for layer in $layers; do
-	git checkout -q "$layer" || fail "couldn't check out $layer"
+	git checkout -q "$layer" || sandbox_fail "couldn't check out $layer"
 	# Run as the full sweep: a clean layer checkout has no changed set, so a
 	# gate that runs only what changed (pj-affected-tests) would otherwise
 	# pass having run nothing.
@@ -111,7 +111,7 @@ for layer in $layers; do
 	# Checking out the next layer would carry this into its run, or fail.
 	if [ -n "$(git status --porcelain)" ]; then
 		printf '%s✗%s %s\n' "$C_RED" "$C_RESET" "$layer"
-		fail "the gate left the working tree dirty on $layer -- running it on the next layer would carry the change along. The changes are left in place; 'git status' shows them."
+		sandbox_fail "the gate left the working tree dirty on $layer -- running it on the next layer would carry the change along. The changes are left in place; 'git status' shows them."
 	fi
 	printf '%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$layer"
 	total=$((total + 1))

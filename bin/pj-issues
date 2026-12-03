@@ -40,7 +40,10 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/color.sh"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 
-sandbox_help_prescan "$SOURCE" "$@"
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
 
 . "$DOTFILES_HOME/agents/lib/issues.sh"
 
@@ -60,7 +63,7 @@ else
 fi
 
 [ -d "$issues_dir" ] ||
-	fail "no issues directory at '$issues_dir' -- run pj-write-prd, pj-write-plan, then pj-plan-issues first"
+	sandbox_fail "no issues directory at '$issues_dir' -- run pj-write-prd, pj-write-plan, then pj-plan-issues first"
 
 command_name="${1:-list}"
 

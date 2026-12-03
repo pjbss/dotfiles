@@ -161,6 +161,12 @@ assert_contains "$out" "re-attach" "--help explains re-attaching to a running lo
 run_sbx_run
 assert_exit_code 1 "$rc" "pj-sbx-run with no task name exits 1"
 
+run_sbx_run --max-issues 2 some-task
+assert_exit_code 1 "$rc" "pj-sbx-run refuses an option before the task name"
+assert_contains "$out" "pj-sbx-run: unknown option: --max-issues" "pj-sbx-run names the misplaced option"
+assert_contains "$out" "Usage: pj-sbx-run" "pj-sbx-run prints usage for a misplaced option"
+assert_not_ok "pj-sbx-run sends nothing over ssh for a misplaced option" test -f "$fixture_root/ssh-calls"
+
 # --- refuses to dispatch to an already-failing sandbox ---
 
 run_sbx_run some-task

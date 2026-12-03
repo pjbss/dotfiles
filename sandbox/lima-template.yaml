@@ -1,14 +1,11 @@
 # lima-template.yaml
 #
-# Base Lima VM config for dotfiles sandbox tasks (issue 003). An Ubuntu VM
-# with the task's worktree mounted read-write, plus read-only host
-# credential mounts (issue 004: GitHub CLI auth, AWS config/SSO cache --
-# no git credentials or SSH keys, by PRD design) that
-# sandbox_render_lima_config drops unless pj-sbx-spawn was given
-# --with-creds, plus Docker and the
-# Claude Code/GitHub CLI/GitHub Copilot CLIs provisioned unconditionally
-# on every VM (issue 008's "Docker available in every spawned VM"
-# acceptance criterion, extended to cover the agent CLIs).
+# Base Lima VM config for dotfiles sandbox tasks. An Ubuntu VM with the
+# task's worktree mounted read-write, plus read-only host credential mounts
+# (GitHub CLI auth, AWS config/SSO cache -- never git credentials or SSH
+# keys) that sandbox_render_lima_config drops unless pj-sbx-spawn was given
+# --with-creds, plus Docker and the Claude Code/GitHub CLI/GitHub Copilot
+# CLIs provisioned unconditionally on every VM.
 #
 # ~/.claude and ~/.copilot are deliberately NOT mounted from the host,
 # unlike ~/.config/gh and ~/.aws: almost everything under those two
@@ -45,17 +42,18 @@
 # __SANDBOX_DOTFILES_PATH__, and __SANDBOX_REPO_GITDIR__, and appending an
 # AWS_PROFILE passthrough stanza, then runs `limactl start` on the result.
 #
-# __SANDBOX_PORT_FORWARDS__ (issue 005) is spliced the same way as
+# __SANDBOX_PORT_FORWARDS__ is spliced the same way as
 # __SANDBOX_BASE_PROVISION__ below: a whole `portForwards:` YAML block for
 # the spawn's `--ports <comma-separated-list>` value, one dynamically-
 # allocated host port per listed guest port (sandbox_allocate_ports), or
 # nothing at all when `--ports` is omitted -- identical to today's SSH-only
 # forwarding.
 #
-# __SANDBOX_BASE_MOUNTS__ (issue 010, see issues/prd-local-templates.md) is
-# spliced the same sed r/d way as __SANDBOX_BASE_PROVISION__ below: a
-# directory-shaped `--base` template may supply a `mounts.yaml` fragment
-# (sandbox_base_template_mounts_path, sandbox/lib/base_template.sh) of raw
+# __SANDBOX_BASE_MOUNTS__ is spliced the same sed r/d way as
+# __SANDBOX_BASE_PROVISION__ below: a directory-shaped `--template` template
+# (from sandbox/templates/ or local/sandbox/templates/) may supply a
+# `mounts.yaml` fragment (sandbox_base_template_mounts_path,
+# sandbox/lib/base_template.sh) of raw
 # `- location: ...` / `mountPoint: ...` / `writable: ...` list items,
 # inserted right at this placeholder so they become additional entries in
 # the same `mounts:` list below -- or nothing at all for a flat-file
@@ -107,13 +105,12 @@ mounts:
 __SANDBOX_BASE_MOUNTS__
 
 # Docker, Node/npm, git-lfs, nginx, tmux, and the Claude Code/GitHub CLI/GitHub Copilot
-# CLIs, unconditionally (issue 008: "Docker itself is available inside
-# every spawned VM" -- extended here to the three agent-facing CLIs and to
-# git-lfs, since without them the ~/.config/gh credential mount and the
-# forwarded GH_TOKEN/CLAUDE_CODE_OAUTH_TOKEN env vars have nothing
-# installed to use them, and any repo checked out under /workspace with
-# LFS-tracked objects would otherwise leave those objects as unresolved
-# pointer files). Runs on every boot as root (mode: system), guarded by
+# CLIs, unconditionally, so every spawned VM has them: without the CLIs the
+# ~/.config/gh credential mount and the forwarded
+# GH_TOKEN/CLAUDE_CODE_OAUTH_TOKEN env vars have nothing installed to use
+# them, and without git-lfs any repo checked out under /workspace with
+# LFS-tracked objects would leave those objects as unresolved pointer
+# files. Runs on every boot as root (mode: system), guarded by
 # `command -v` checks so re-boots of an already-provisioned VM are a cheap
 # no-op; installing as root here (rather than via sudo from the regular
 # user) lands both npm globals under /usr, on every user's PATH, and
@@ -238,11 +235,11 @@ provision:
       no_creds gh extension install github/gh-stack --pin "v$GH_STACK_VERSION"
     fi
     rm -rf "$empty_config"
-# The spawn's `--base <name>` provisioning (issue 003), spliced in here by
+# The spawn's `--template <name>` provisioning, spliced in here by
 # sandbox_render_lima_config: another `provision:` list item (its own
-# `- mode: system` / `script: |` ...) from sandbox/templates/<name>, or
-# nothing at all for `--base none`. Must sit at this exact column-0
-# position -- the same indentation a new top-level `provision:` list item
+# `- mode: system` / `script: |` ...) from sandbox/templates/<name> or
+# local/sandbox/templates/<name>, or nothing at all for `--template none`.
+# Must sit at this exact column-0 position -- the same indentation a new top-level `provision:` list item
 # would have -- since sed's `r`/`d` splice (task.sh) inserts the template
 # file's raw content in place of this line without reindenting it.
 __SANDBOX_BASE_PROVISION__

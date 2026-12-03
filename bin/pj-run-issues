@@ -85,7 +85,10 @@ GLYPH_SUB='↳'
 term_width="$(tput cols 2>/dev/null || true)"
 [ -n "$term_width" ] || term_width=100
 
-sandbox_help_prescan "$SOURCE" "$@"
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
 
 # phase_color LABEL -- the color a phase's lines are printed in, from
 # sandbox/lib/color.sh's palette. Mirrored by LABEL_COLORS in
@@ -253,14 +256,14 @@ on_current=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--max-issues)
-			[ $# -ge 2 ] || fail "--max-issues needs a number"
+			[ $# -ge 2 ] || sandbox_fail "--max-issues needs a number"
 			case "$2" in
-				'' | *[!0-9]*) fail "--max-issues needs a positive whole number, not '$2'" ;;
+				'' | *[!0-9]*) sandbox_fail "--max-issues needs a positive whole number, not '$2'" ;;
 			esac
-			[ "$2" -gt 0 ] || fail "--max-issues needs a positive whole number, not '$2'"
+			[ "$2" -gt 0 ] || sandbox_fail "--max-issues needs a positive whole number, not '$2'"
 			max_issues="$2"; shift 2 ;;
 		--test-cmd)
-			[ $# -ge 2 ] && [ -n "$2" ] || fail "--test-cmd needs a command, e.g. --test-cmd 'make -C backend test'"
+			[ $# -ge 2 ] && [ -n "$2" ] || sandbox_fail "--test-cmd needs a command, e.g. --test-cmd 'make -C backend test'"
 			test_cmd="$2"; shift 2 ;;
 		--no-review) review=""; shift ;;
 		--dry-run) dry_run=1; shift ;;
@@ -268,13 +271,13 @@ while [ $# -gt 0 ]; do
 		--force) force=1; shift ;;
 		--on-current) on_current=1; shift ;;
 		*)
-			fail "unknown argument '$1'"
+			sandbox_fail "unknown argument '$1'"
 			;;
 	esac
 done
 
 if [ ! -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ] && [ -z "$force" ]; then
-	fail "not inside a sandbox. This runs a coding agent unattended with permissions disabled -- the VM is what makes that reasonable. Spawn one with 'pj-sbx-spawn <task> --template <name>' and run it there, or pass --force if you genuinely mean to do this on this machine."
+	sandbox_fail "not inside a sandbox. This runs a coding agent unattended with permissions disabled -- the VM is what makes that reasonable. Spawn one with 'pj-sbx-spawn <task> --template <name>' and run it there, or pass --force if you genuinely mean to do this on this machine."
 fi
 
 # PJ_CLAUDE_ARGS is appended after the flags below, and claude takes the last
@@ -285,16 +288,16 @@ fi
 # not.
 case "${PJ_CLAUDE_ARGS:-}" in
 	*--output-format*)
-		[ -n "$plain" ] || fail "PJ_CLAUDE_ARGS sets --output-format, which this loop needs for its live event stream -- a run with that overridden reports nothing for hours rather than failing. Drop it, or pass --plain to give the stream up deliberately."
+		[ -n "$plain" ] || sandbox_fail "PJ_CLAUDE_ARGS sets --output-format, which this loop needs for its live event stream -- a run with that overridden reports nothing for hours rather than failing. Drop it, or pass --plain to give the stream up deliberately."
 		;;
 esac
 
-git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 project_root="$PWD"
 export PJ_PROJECT_ROOT="$project_root"
 
-[ -d issues ] || fail "no issues/ directory in $project_root -- this loop takes the directory you run it from as the project, not the repository root, so cd to wherever issues/ lives. If the work isn't planned yet, start with pj-write-prd, pj-write-plan and pj-plan-issues."
-command -v claude >/dev/null 2>&1 || fail "claude is not on PATH"
+[ -d issues ] || sandbox_fail "no issues/ directory in $project_root -- this loop takes the directory you run it from as the project, not the repository root, so cd to wherever issues/ lives. If the work isn't planned yet, start with pj-write-prd, pj-write-plan and pj-plan-issues."
+command -v claude >/dev/null 2>&1 || sandbox_fail "claude is not on PATH"
 
 # --- the test gate ----------------------------------------------------------
 
@@ -302,7 +305,7 @@ command -v claude >/dev/null 2>&1 || fail "claude is not on PATH"
 # pj-affected-tests: --test-cmd if given, else an executable .pj/test, else
 # `make test`, else the one `make -C <dir> test` below the project root, else
 # pj-affected-tests when there are several.
-pj_gate_resolve "$test_cmd" || fail "$pj_gate_error"
+pj_gate_resolve "$test_cmd" || sandbox_fail "$pj_gate_error"
 test_cmd="$pj_gate_cmd"
 
 # The agents are not told the gate here: each session inherits PJ_TEST_CMD,
@@ -315,17 +318,17 @@ fi
 export PJ_ISSUES_DIR="$project_root/issues"
 
 validate_out="$("$BIN_DIR/pj-issues" validate 2>&1)" ||
-	fail "the issue tree doesn't validate -- fix it before starting an unattended run:
+	sandbox_fail "the issue tree doesn't validate -- fix it before starting an unattended run:
 $validate_out"
 
 # Checked before the dirty-tree refusal, which an untracked, unignored issues/
 # would trip for a reason that refusal doesn't name.
 if ! git check-ignore -q issues/runs/x || [ -n "$(git ls-files -- issues | head -n 1)" ]; then
-	fail "issues/ isn't gitignored in $project_root. It is working state: this loop stages with 'git add -A', so its run logs would land in every issue's commit. Add 'issues/' to .gitignore (and 'git rm -r --cached issues' if any of it is tracked), commit that, and run again."
+	sandbox_fail "issues/ isn't gitignored in $project_root. It is working state: this loop stages with 'git add -A', so its run logs would land in every issue's commit. Add 'issues/' to .gitignore (and 'git rm -r --cached issues' if any of it is tracked), commit that, and run again."
 fi
 
 if [ -n "$(git status --porcelain)" ]; then
-	fail "the working tree is dirty. Each issue has to become exactly one reviewable commit, which isn't possible on top of uncommitted changes -- commit or stash them first."
+	sandbox_fail "the working tree is dirty. Each issue has to become exactly one reviewable commit, which isn't possible on top of uncommitted changes -- commit or stash them first."
 fi
 
 # --- stack mode ------------------------------------------------------------
@@ -342,19 +345,19 @@ if [ -n "$first_issue" ] && [ -n "$(pj_issues_branch "$first_issue")" ]; then
 	plan_file="$(pj_issues_plan_file "$PJ_ISSUES_DIR" "$first_issue")"
 	plan_status="$(pj_issues_doc_status "$plan_file")"
 	[ "$plan_status" = approved ] ||
-		fail "$(basename "$first_issue") is a layer of $plan_ref, which isn't approved (Status: ${plan_status:-none}) -- a stack is built only from a plan you've approved."
+		sandbox_fail "$(basename "$first_issue") is a layer of $plan_ref, which isn't approved (Status: ${plan_status:-none}) -- a stack is built only from a plan you've approved."
 	gh stack --version </dev/null >/dev/null 2>&1 ||
-		fail "$(basename "$first_issue") is a stack layer, and stack mode needs the gh-stack extension, but 'gh stack' isn't available -- install it with 'gh extension install github/gh-stack'."
+		sandbox_fail "$(basename "$first_issue") is a stack layer, and stack mode needs the gh-stack extension, but 'gh stack' isn't available -- install it with 'gh extension install github/gh-stack'."
 	stack_trunk="$(pj_issues_doc_header "$plan_file" Trunk)"
-	[ -n "$stack_trunk" ] || fail "$plan_ref has no 'Trunk:' line, so there is no branch to build the stack on."
+	[ -n "$stack_trunk" ] || sandbox_fail "$plan_ref has no 'Trunk:' line, so there is no branch to build the stack on."
 	# A new stack starts on the trunk, so it has to be a local branch. Checked
 	# here so a run that can't start its stack stops before any agent works.
 	if [ -z "$on_current" ] && ! git show-ref --verify --quiet "refs/heads/$stack_trunk"; then
-		fail "$plan_ref's trunk, '$stack_trunk', isn't a local branch, and a new stack starts on it -- create it with 'git fetch origin $stack_trunk:$stack_trunk', or pass --on-current to build on the checked-out branch instead."
+		sandbox_fail "$plan_ref's trunk, '$stack_trunk', isn't a local branch, and a new stack starts on it -- create it with 'git fetch origin $stack_trunk:$stack_trunk', or pass --on-current to build on the checked-out branch instead."
 	fi
 	# Checked now, not when the stack is done: the run ends by finalizing it.
 	[ -n "$(pj_issues_doc_header "$plan_file" "Test plan")" ] ||
-		fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize when the stack is done."
+		sandbox_fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize when the stack is done."
 	say "stack mode: one gh stack branch per layer of $plan_ref, on $stack_trunk"
 fi
 
@@ -610,11 +613,11 @@ prepare_layer() {
 		say_phase git "checking out $resume_branch, an existing layer branch of the plan, to find the stack it belongs to"
 		git checkout -q "$resume_branch" || {
 			log "stopped: couldn't check out $resume_branch"
-			fail "couldn't check out $resume_branch"
+			sandbox_fail "couldn't check out $resume_branch"
 		}
 		stack_json="$(pj_stack_json 2>/dev/null)" || {
 			log "stopped: $resume_branch exists, but gh stack doesn't place it in a stack"
-			fail "$resume_branch, a layer of $plan_ref, already exists, but 'gh stack view' doesn't place it in a stack -- starting a new stack would build a second one beside it. Adopt the existing layers with 'gh stack init --base $stack_trunk <layers>', or delete them, and run again."
+			sandbox_fail "$resume_branch, a layer of $plan_ref, already exists, but 'gh stack view' doesn't place it in a stack -- starting a new stack would build a second one beside it. Adopt the existing layers with 'gh stack init --base $stack_trunk <layers>', or delete them, and run again."
 		}
 	fi
 
@@ -623,7 +626,7 @@ prepare_layer() {
 			say_phase git "resuming on $layer_branch, which the stack already has"
 			git checkout -q "$layer_branch" || {
 				log "stopped: couldn't check out $layer_branch"
-				fail "couldn't check out $layer_branch"
+				sandbox_fail "couldn't check out $layer_branch"
 			}
 			return 0
 		fi
@@ -636,7 +639,7 @@ prepare_layer() {
 	if [ -n "$on_current" ]; then
 		if ! new_base="$(git symbolic-ref --quiet --short HEAD)"; then
 			log "stopped: --on-current needs a branch checked out, and HEAD is detached"
-			fail "--on-current builds the stack on the checked-out branch, and HEAD is detached -- check out the branch to build on, or drop --on-current to build on '$stack_trunk', and run again."
+			sandbox_fail "--on-current builds the stack on the checked-out branch, and HEAD is detached -- check out the branch to build on, or drop --on-current to build on '$stack_trunk', and run again."
 		fi
 		if [ "$new_base" = "$stack_trunk" ]; then
 			say_phase git "starting the stack: $layer_branch on $stack_trunk"
@@ -734,7 +737,7 @@ while :; do
 	# take none of this and make no gh calls.
 	issue_branch="$(pj_issues_branch "$issue_path")"
 	if [ -n "$issue_branch" ]; then
-		[ -n "$stack_trunk" ] || fail "$issue_name is a stack layer, but the run didn't start in stack mode -- run pj-issues validate"
+		[ -n "$stack_trunk" ] || sandbox_fail "$issue_name is a stack layer, but the run didn't start in stack mode -- run pj-issues validate"
 		prepare_layer "$issue_branch"
 	fi
 
@@ -970,7 +973,7 @@ fix_stack() {
 	fi
 
 	run_gh stack view --json
-	stack_layers="$(printf '%s' "$gh_output" | pj_stack_layers)" || fail "couldn't parse 'gh stack view --json'"
+	stack_layers="$(printf '%s' "$gh_output" | pj_stack_layers)" || sandbox_fail "couldn't parse 'gh stack view --json'"
 
 	# Split on the tab by hand: `IFS=<tab> read` treats a tab as whitespace and
 	# would swallow the empty owner of a finding with no Layer: line.
@@ -998,7 +1001,7 @@ FINDINGS
 		layer_slug="$(printf '%s' "$layer" | tr '/' '_')"
 
 		say_phase fix "fixing the stack review's findings in $layer"
-		git checkout -q "$layer" || fail "couldn't check out $layer"
+		git checkout -q "$layer" || sandbox_fail "couldn't check out $layer"
 		commit_before="$(git rev-parse HEAD)"
 
 		run_claude_or_stop "The whole-stack review in $stack_file requested changes in stack layer
@@ -1068,7 +1071,7 @@ review_stack() {
 # itself must be untouched by it.
 finalize_test_plan() {
 	test_plan_ref="$(pj_issues_doc_header "$plan_file" "Test plan")"
-	[ -n "$test_plan_ref" ] || fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize"
+	[ -n "$test_plan_ref" ] || sandbox_fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize"
 	test_plan_file="$PJ_ISSUES_DIR/${test_plan_ref#issues/}"
 	head_before="$(git rev-parse HEAD)"
 	tree_before="$(git status --porcelain)"

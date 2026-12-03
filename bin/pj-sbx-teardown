@@ -48,15 +48,28 @@ sandbox_host_git_harden
 task_name=""
 force=""
 
+teardown_usage_line() {
+	printf '%sUsage:%s pj-sbx-teardown <task-name> [--force]\n' "$C_BOLD" "$C_RESET"
+}
+
 for arg in "$@"; do
 	case "$arg" in
 		--force) force=1 ;;
+		-*)
+			# Never a task name: a mistyped flag would otherwise tear down
+			# whichever sandbox its slug happens to name.
+			{
+				printf '%spj-sbx-teardown:%s unknown option: %s\n' "$C_RED" "$C_RESET" "$arg"
+				teardown_usage_line
+			} >&2
+			exit 1
+			;;
 		*) task_name="$arg" ;;
 	esac
 done
 
 if [ -z "$task_name" ]; then
-	printf '%sUsage:%s pj-sbx-teardown <task-name> [--force]\n' "$C_BOLD" "$C_RESET" >&2
+	teardown_usage_line >&2
 	exit 1
 fi
 

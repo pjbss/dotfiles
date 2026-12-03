@@ -60,19 +60,19 @@ while [ $# -gt 0 ]; do
 			exit 0
 			;;
 		--since)
-			[ $# -ge 2 ] && [ -n "$2" ] || fail "--since needs a REF, e.g. --since origin/main"
+			[ $# -ge 2 ] && [ -n "$2" ] || sandbox_fail "--since needs a REF, e.g. --since origin/main"
 			since="$2"
 			shift 2
 			;;
 		*)
-			fail "unknown argument '$1' -- see 'pj-affected-tests --help'"
+			sandbox_fail "unknown argument '$1' -- see 'pj-affected-tests --help'"
 			;;
 	esac
 done
 
 root="${PJ_PROJECT_ROOT:-$PWD}"
-cd "$root" 2>/dev/null || fail "the project root, '$root', isn't a directory"
-git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
+cd "$root" 2>/dev/null || sandbox_fail "the project root, '$root', isn't a directory"
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 # The project's path below the repository root, with a trailing slash, or
 # nothing at the root: git reports changed paths from the repository root.
 prefix="$(git rev-parse --show-prefix)"
@@ -97,7 +97,7 @@ else
 	if [ -n "$since" ]; then
 		# Checked first, because a mistyped REF would otherwise read as a
 		# change touching nothing -- and pass.
-		git rev-parse --verify --quiet "$since^{commit}" >/dev/null || fail "--since: '$since' is not a commit in this repository"
+		git rev-parse --verify --quiet "$since^{commit}" >/dev/null || sandbox_fail "--since: '$since' is not a commit in this repository"
 		changed="$(git diff --name-only --relative "$since...HEAD")"
 	else
 		# -z is what keeps paths unquoted (so one with a space in it is still

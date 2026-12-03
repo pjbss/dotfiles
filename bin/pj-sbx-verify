@@ -52,6 +52,13 @@ sandbox_host_git_harden
 
 task_name="${1:-}"
 
+case "$task_name" in
+	-*)
+		printf '%spj-sbx-verify:%s unknown option: %s\n' "$C_RED" "$C_RESET" "$task_name" >&2
+		task_name=""
+		;;
+esac
+
 if [ -z "$task_name" ]; then
 	printf '%sUsage:%s pj-sbx-verify <task-name>\n' "$C_BOLD" "$C_RESET" >&2
 	exit 1

@@ -66,6 +66,14 @@ fi
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 
 task_name="${1:-}"
+case "$task_name" in
+	# pj-run-issues' own flags go after the task name; one before it would
+	# otherwise be taken for the task.
+	-*)
+		printf '%spj-sbx-run:%s unknown option: %s\n' "$C_RED" "$C_RESET" "$task_name" >&2
+		task_name=""
+		;;
+esac
 if [ -z "$task_name" ]; then
 	printf '%sUsage:%s pj-sbx-run <task-name> [pj-run-issues args...]\n' "$C_BOLD" "$C_RESET" >&2
 	exit 1

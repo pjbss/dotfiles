@@ -41,15 +41,4 @@ sandbox_color_init() {
 	fi
 }
 
-# fail MESSAGE
-#
-# Prints `<command>: MESSAGE` to stderr, the command's name in red, and exits
-# 1. The command's name rather than anything finer-grained: a refusal may
-# arrive through pj-sbx-run's ssh hop, where "which command said this" is the
-# first thing you need to know.
-fail() {
-	printf "%s%s:%s %s\n" "$C_RED" "${0##*/}" "$C_RESET" "$1" >&2
-	exit 1
-}
-
 sandbox_color_init
