@@ -238,15 +238,17 @@ untouched, and the queue and the history can't disagree about what is done.
 
 When the issues came from a plan, they carry a `## Branch`, and the loop runs in
 stack mode: each issue is built on its own `gh stack` branch, one layer per
-issue in plan order, still one commit each. The stack is built on the branch
-you start on -- the plan's trunk, or the branch a sandbox worktree already has:
-the first layer is created with `gh stack init --base <branch>`, each later one
-with `gh stack top` and `gh stack add`. A worktree branch with no commits of its
-own (the usual sandbox placeholder) is skipped, and the stack starts on the
-plan's trunk directly. Built on a branch that does carry its own commits, the
-handoff gives the `gh stack unstack --local` and `gh stack init --base <trunk>`
-that point the stack at the trunk before you publish. It refuses to start when the plan isn't approved, the gh-stack
-extension isn't available (sandboxes have it), HEAD is detached, or a layer's
+issue in plan order, still one commit each. The stack starts on the plan's
+`Trunk:` (the repo's default branch, usually `main`) whatever branch you start
+on, a sandbox worktree's own branch included: the first layer is created with
+`gh stack init --base <trunk>`, each later one with `gh stack top` and
+`gh stack add`. If the checked-out branch has commits the trunk doesn't, the
+run says they're left out of the stack. `--on-current` builds the stack on the
+checked-out branch instead; then the handoff gives the `gh stack unstack
+--local` and `gh stack init --base <trunk>` that point the stack at the trunk
+before you publish. It refuses to start when the plan isn't approved, the gh-stack
+extension isn't available (sandboxes have it), the trunk isn't a local branch
+(or, with `--on-current`, HEAD is detached), or a layer's
 branch would sit under an existing branch (`wtools-988/01-x` can't exist beside
 `wtools-988`; change the plan's branch prefix). A stopped run
 picks up where it left off: a layer whose branch the stack already has is
@@ -417,7 +419,7 @@ credentials:
 It runs the integrity check first and refuses on a failure. For a stacked run
 it reads the stack the loop built (gh-stack's record lives in the shared git
 directory, so the host already sees it), re-points it at the plan's `Trunk:`
-if it was built on the worktree's own branch (`gh stack unstack --local`, then
+if it was built on the worktree's own branch with `--on-current` (`gh stack unstack --local`, then
 `gh stack init --base <trunk> <layers>`), shows it, and asks before running
 `gh stack submit`, where you write each pull request. An unstacked task gets
 `git push -u origin <branch>` instead. Then it offers teardown. `--yes`
@@ -575,9 +577,9 @@ the working tree rather than refused.
 Stack mode keeps all of that and adds one step in front of each issue. An
 issue with a `## Branch` (one cut from a plan by `pj-plan-issues`) is built on
 its own branch: the loop checks it out if the stack already has it, starts the
-stack on the checked-out branch with `gh stack init --base <branch>` for the
-first layer (on the plan's trunk instead, when the checked-out branch has no
-commits of its own), or runs `gh stack top` and `gh stack add` for the next. The
+stack on the plan's trunk with `gh stack init --base <trunk>` for the first
+layer (on the checked-out branch instead, with `--on-current`), or runs
+`gh stack top` and `gh stack add` for the next. The
 one-commit check counts from that branch's tip, so it holds per layer. Every `gh` call reads
 `/dev/null`, since gh-stack prompts when it thinks it can, and any failing one
 stops the run with the command and its output. The plan's approval and the

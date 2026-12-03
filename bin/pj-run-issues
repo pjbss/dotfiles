@@ -37,7 +37,8 @@
 # left staged.
 #
 # Usage: pj-run-issues [--max-issues N] [--test-cmd CMD] [--no-review]
-#                      [--dry-run] [--plain] [--force] [--help|-h]
+#                      [--dry-run] [--plain] [--on-current] [--force]
+#                      [--help|-h]
 #
 #   --max-issues N  Stop after N issues (default: drain the queue).
 #   --test-cmd CMD  Command that gates the run, run with `sh -c` from the
@@ -50,6 +51,9 @@
 #                   without invoking anything.
 #   --plain         Print each agent's final message instead of its live event
 #                   stream. The escape hatch, see below.
+#   --on-current    In stack mode, start a new stack on the checked-out
+#                   branch instead of the plan's trunk. The handoff then says
+#                   how to point it at the trunk before publishing.
 #   --force         Run outside a sandbox. See below; you almost certainly
 #                   don't want this.
 #
@@ -131,10 +135,11 @@
 # because an existing branch is one of its parent paths. Per issue: a branch the stack already has is
 # checked out (a run resumed after a stop carries on where it left off, never
 # duplicating or reordering a layer); otherwise the first layer starts the
-# stack on the checked-out branch with `gh stack init --base <branch>` --
-# the plan's trunk, or a sandbox worktree's own branch when it has commits
-# the trunk doesn't (one level with the trunk is skipped, and the stack starts
-# on the trunk), refused only on a detached HEAD -- and later ones go on top
+# stack on the plan's trunk with `gh stack init --base <trunk>`, whatever
+# branch is checked out (a run that leaves the checked-out branch's own
+# commits out of the stack says so). The trunk has to be a local branch,
+# checked before anything runs. --on-current starts it on the checked-out
+# branch instead, refused on a detached HEAD. Later layers go on top
 # with `gh stack top` and
 # `gh stack add`. Every gh call reads
 # /dev/null, and a failing one stops the run. The end-of-run sweep runs on the
@@ -163,7 +168,7 @@
 # MT/EC cases, and `gh stack submit` as the next command (or, inside a
 # sandbox, pj-sbx-publish on the host). The stack's record lives in the shared
 # git directory, so the host already has it. A stack built on a branch other
-# than the plan's trunk gets `gh stack unstack --local` and
+# than the plan's trunk (--on-current) gets `gh stack unstack --local` and
 # `gh stack init --base <trunk> <layers>` first, to point it at the trunk.
 # Publishing stays the human's step.
 #
@@ -381,6 +386,7 @@ review=1
 dry_run=""
 plain=""
 force=""
+on_current=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -394,6 +400,7 @@ while [ $# -gt 0 ]; do
 		--dry-run) dry_run=1; shift ;;
 		--plain) plain=1; shift ;;
 		--force) force=1; shift ;;
+		--on-current) on_current=1; shift ;;
 		*)
 			fail "unknown argument '$1'"
 			;;
@@ -467,6 +474,11 @@ if [ -n "$first_issue" ] && [ -n "$(pj_issues_branch "$first_issue")" ]; then
 		fail "$(basename "$first_issue") is a stack layer, and stack mode needs the gh-stack extension, but 'gh stack' isn't available -- install it with 'gh extension install github/gh-stack'."
 	stack_trunk="$(pj_issues_doc_header "$plan_file" Trunk)"
 	[ -n "$stack_trunk" ] || fail "$plan_ref has no 'Trunk:' line, so there is no branch to build the stack on."
+	# A new stack starts on the trunk, so it has to be a local branch. Checked
+	# here so a run that can't start its stack stops before any agent works.
+	if [ -z "$on_current" ] && ! git show-ref --verify --quiet "refs/heads/$stack_trunk"; then
+		fail "$plan_ref's trunk, '$stack_trunk', isn't a local branch, and a new stack starts on it -- create it with 'git fetch origin $stack_trunk:$stack_trunk', or pass --on-current to build on the checked-out branch instead."
+	fi
 	# Checked now, not when the stack is done: the run ends by finalizing it.
 	[ -n "$(pj_issues_doc_header "$plan_file" "Test plan")" ] ||
 		fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize when the stack is done."
@@ -650,15 +662,16 @@ run_gh() {
 
 # prepare_layer BRANCH -- puts the working tree on BRANCH, the gh stack layer
 # the next issue is built on. A branch the stack already has (a resumed run)
-# is checked out; otherwise a new stack starts on the checked-out branch, or
-# the branch is added on top of the existing one -- the only place gh-stack
-# v0.3.0 allows an add.
+# is checked out; otherwise a new stack starts, or the branch is added on
+# top of the existing one -- the only place gh-stack v0.3.0 allows an add.
 #
-# A new stack is built on whatever branch is checked out, usually the plan's
-# trunk. In a sandbox worktree that's the worktree's own branch, and checking
-# out the trunk there isn't possible: git won't check out a branch that
-# another worktree has. The plan's trunk stays where the stack is published,
-# and the handoff says how to point it there.
+# A new stack starts on the plan's trunk, the branch it gets published
+# against, whatever is checked out. In a sandbox worktree that's the
+# worktree's own branch, and the trunk can't be checked out there (git won't
+# check out a branch another worktree has), but gh-stack starts a stack on it
+# from a linked worktree all the same (confirmed against v0.3.0). Building on
+# the checked-out branch instead (--on-current) means re-pointing the stack
+# at the trunk before publishing, and the handoff says how.
 prepare_layer() {
 	layer_branch="$1"
 
@@ -677,27 +690,27 @@ prepare_layer() {
 		return 0
 	fi
 
-	if ! new_base="$(git symbolic-ref --quiet --short HEAD)"; then
-		log "stopped: a new stack needs a branch checked out, and HEAD is detached"
-		fail "a new stack is built on the checked-out branch, and HEAD is detached -- check out '$stack_trunk', or the branch to build on, and run again."
+	if [ -n "$on_current" ]; then
+		if ! new_base="$(git symbolic-ref --quiet --short HEAD)"; then
+			log "stopped: --on-current needs a branch checked out, and HEAD is detached"
+			fail "--on-current builds the stack on the checked-out branch, and HEAD is detached -- check out the branch to build on, or drop --on-current to build on '$stack_trunk', and run again."
+		fi
+		if [ "$new_base" = "$stack_trunk" ]; then
+			say_phase git "starting the stack: $layer_branch on $stack_trunk"
+		else
+			say_phase git "starting the stack: $layer_branch on $new_base, the checked-out branch (the plan's trunk, $stack_trunk, is where it gets published)"
+		fi
+		run_gh stack init --base "$new_base" "$layer_branch"
+		return 0
 	fi
-	# A sandbox worktree's own branch is usually an empty placeholder, level
-	# with the trunk. Building on it would only mean re-pointing the stack at
-	# the trunk by hand before publishing, so a branch with nothing of its own
-	# is skipped and the stack starts on the trunk directly. gh-stack does
-	# that from a linked worktree even while the trunk is checked out in
-	# another one (confirmed against v0.3.0).
-	if [ "$new_base" != "$stack_trunk" ] &&
-		git show-ref --verify --quiet "refs/heads/$stack_trunk" &&
-		[ "$(git rev-list --count "$stack_trunk..$new_base")" -eq 0 ]; then
-		say_phase git "starting the stack: $layer_branch on $stack_trunk ($new_base, the checked-out branch, has no commits of its own)"
-		new_base="$stack_trunk"
-	elif [ "$new_base" = "$stack_trunk" ]; then
-		say_phase git "starting the stack: $layer_branch on $stack_trunk"
-	else
-		say_phase git "starting the stack: $layer_branch on $new_base, the checked-out branch (the plan's trunk, $stack_trunk, is where it gets published)"
+
+	say_phase git "starting the stack: $layer_branch on $stack_trunk"
+	if current="$(git symbolic-ref --quiet --short HEAD)" && [ "$current" != "$stack_trunk" ] &&
+		ahead="$(git rev-list --count "$stack_trunk..$current")" && [ "$ahead" -gt 0 ]; then
+		say_phase git "$current, the checked-out branch, has $ahead commit(s) that $stack_trunk doesn't; they won't be in the stack (--on-current builds on $current instead)"
+		log "stack started on $stack_trunk, leaving $ahead commit(s) of $current out"
 	fi
-	run_gh stack init --base "$new_base" "$layer_branch"
+	run_gh stack init --base "$stack_trunk" "$layer_branch"
 }
 
 # stack_base -- the branch the stack is built on, as gh-stack recorded it:

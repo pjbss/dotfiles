@@ -140,11 +140,12 @@ bare branch name `<prefix>/NN-<slug>`, without backticks, and each layer's
 number for every other layer. Mark an oversized layer in its
 `~non-test lines` cell, e.g. `520 (over ~400)`.
 
-`Trunk` is the branch the stack is published against, usually the repo's
-default branch (`main`), not the branch you happen to be on: a sandbox
-worktree sits on a placeholder branch named after its task, and the issue
-loop builds the stack on the trunk when that branch has no commits of its
-own. Default `Branch prefix` to `<current-branch>-stack/` (e.g.
+`Trunk` is the branch the stack is built on and published against: the
+repo's default branch, read from `origin/HEAD`
+(`git symbolic-ref --short refs/remotes/origin/HEAD`, minus its `origin/`),
+or `main` when there's no `origin/HEAD`. Never the branch you happen to be
+on: a sandbox worktree sits on a placeholder branch named after its task, and
+the issue loop always starts the stack on the trunk. Default `Branch prefix` to `<current-branch>-stack/` (e.g.
 `wtools-988-stack/` on branch `wtools-988`). Never use an existing branch's
 name followed by `/`: git stores branches as paths, so `wtools-988/01-x`
 can't be created while `wtools-988` exists.

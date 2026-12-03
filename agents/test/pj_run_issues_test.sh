@@ -955,6 +955,7 @@ assert_contains "$out" "unknown argument '--test-dir'" "--test-dir gets the unkn
 
 out="$("$RUN_ISSUES" --help 2>&1)"
 assert_contains "$out" "--test-cmd" "--help describes --test-cmd"
+assert_contains "$out" "--on-current" "--help describes --on-current"
 assert_not_contains "$out" "--test-dir" "--help no longer mentions --test-dir"
 assert_not_ok "the script's own header no longer mentions --test-dir" grep -q -- '--test-dir' "$RUN_ISSUES"
 assert_contains "$out" ".pj/test" "--help describes .pj/test as part of the resolution order"
@@ -1148,10 +1149,22 @@ assert_not_ok "no claude invocation happened before the draft-plan refusal" test
 project="$(make_stacked_repo stack-detached)"
 git -C "$project" checkout -q --detach
 env_log="$fixture_root/stack-detached-env.log"
-STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" run_loop "$project"
-assert_exit_code 1 "$rc" "a fresh stacked run on a detached HEAD is refused"
+STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" run_loop "$project" --on-current
+assert_exit_code 1 "$rc" "a fresh --on-current stacked run on a detached HEAD is refused"
 assert_contains "$out" "detached" "the refusal says HEAD is detached"
 assert_not_ok "no claude invocation happened before the detached-HEAD refusal" test -s "$env_log"
+
+# A new stack starts on the plan's trunk, so the trunk has to be a local
+# branch: a sandbox clone may only have it as origin/<trunk>.
+project="$(make_stacked_repo stack-no-trunk)"
+sed -i.bak 's/^Trunk: .*/Trunk: not-here/' "$project/issues/plan.md" && rm "$project/issues/plan.md.bak"
+env_log="$fixture_root/stack-no-trunk-env.log"
+STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" run_loop "$project"
+assert_exit_code 1 "$rc" "a stacked run whose trunk isn't a local branch is refused"
+assert_contains "$out" "'not-here', isn't a local branch" "the refusal names the missing trunk"
+assert_contains "$out" "--on-current" "and offers building on the checked-out branch instead"
+assert_not_ok "no claude invocation happened before the missing-trunk refusal" test -s "$env_log"
+assert_eq "" "$(gh_log "$project" | grep -v -e '--version' || true)" "and no gh stack call was made"
 
 # A layer branch can't be created under a path that is already a branch:
 # git refuses w/01-slice while a branch named `w` exists. Most likely when
@@ -1167,20 +1180,45 @@ assert_contains "$out" "prefix" "and says to change the plan's branch prefix"
 assert_not_ok "no claude invocation happened before the prefix-clash refusal" test -s "$env_log"
 assert_eq "" "$(gh_log "$project" | grep -v -e '--version' || true)" "and no gh stack call was made"
 
-# --- a fresh stack off the plan's trunk: built on the checked-out branch ---
+# --- a fresh stack off the plan's trunk ---
 #
-# A sandbox worktree already has its own branch. When it carries work of its
-# own, the stack is built on it, and the plan's trunk is where it gets
-# published, so the handoff says how to point the stack there.
+# A sandbox worktree already has its own branch. The stack still starts on
+# the plan's trunk, where it gets published; if the checked-out branch has
+# commits of its own, the run says they're left out.
 
-project="$(make_stacked_repo stack-off-trunk)"
-trunk="$(git -C "$project" branch --show-current)"
-git -C "$project" checkout -q -b elsewhere
-echo "prework" > "$project/prework.txt"
-git -C "$project" add prework.txt
-git -C "$project" commit -q -m "Prework on elsewhere"
+# make_prework_repo NAME -- make_stacked_repo, checked out on a branch
+# `elsewhere` that has one commit the trunk doesn't.
+make_prework_repo() {
+	local project
+	project="$(make_stacked_repo "$1")"
+	git -C "$project" checkout -q -b elsewhere
+	echo "prework" > "$project/prework.txt"
+	git -C "$project" add prework.txt
+	git -C "$project" commit -q -m "Prework on elsewhere"
+	echo "$project"
+}
+
+project="$(make_prework_repo stack-default-trunk)"
+trunk="$(sed -n 's/^Trunk: //p' "$project/issues/plan.md")"
 STUB_GH_DIR="$STUBS" run_loop "$project"
 assert_exit_code 0 "$rc" "a fresh stacked run off the plan's trunk runs to completion"
+calls="$(gh_log "$project")"
+assert_contains "$calls" "stack init --base $trunk w/01-slice" "layer 1 is created on the plan's trunk, not the checked-out branch"
+assert_eq "1" "$(commits_between "$project" "$trunk" w/01-slice)" "layer 1 gets exactly one commit on the trunk"
+assert_not_ok "the checked-out branch's own commit isn't in the stack" \
+	git -C "$project" merge-base --is-ancestor elsewhere w/02-slice
+assert_contains "$out" "elsewhere, the checked-out branch, has 1 commit(s) that $trunk doesn't" "the run says what it leaves out"
+assert_contains "$out" "--on-current builds on elsewhere instead" "and how to build on it instead"
+handoff="$(printf '%s\n' "$out" | sed -n '/the stack is built/,$p')"
+assert_not_contains "$handoff" "gh stack init" "the handoff has nothing to re-point"
+
+# --on-current builds on the checked-out branch, and the handoff says how to
+# point the stack at the plan's trunk before publishing.
+
+project="$(make_prework_repo stack-off-trunk)"
+trunk="$(sed -n 's/^Trunk: //p' "$project/issues/plan.md")"
+STUB_GH_DIR="$STUBS" run_loop "$project" --on-current
+assert_exit_code 0 "$rc" "a fresh --on-current stacked run off the plan's trunk runs to completion"
 calls="$(gh_log "$project")"
 assert_contains "$calls" "stack init --base elsewhere w/01-slice" "layer 1 is created on the checked-out branch"
 assert_eq "1" "$(commits_between "$project" elsewhere w/01-slice)" "layer 1 gets exactly one commit on top of it"
@@ -1193,9 +1231,8 @@ assert_ok "dropping the record comes before adopting the layers" \
 	test "$(line_of "$handoff" "unstack --local")" -lt "$(line_of "$handoff" "init --base $trunk")"
 assert_contains "$handoff" "1 commit(s) that $trunk doesn't" "and warns that layer 1's pull request carries the branch's own commit"
 
-# A worktree branch level with the trunk is only a placeholder: building on it
-# would just mean re-pointing the stack by hand, so the stack starts on the
-# trunk directly.
+# A worktree branch level with the trunk (the usual sandbox placeholder)
+# leaves nothing out, so the run has nothing to warn about.
 
 project="$(make_stacked_repo stack-level-branch)"
 trunk="$(git -C "$project" branch --show-current)"
@@ -1204,7 +1241,7 @@ STUB_GH_DIR="$STUBS" run_loop "$project"
 assert_exit_code 0 "$rc" "a fresh stacked run on a branch level with the trunk runs to completion"
 calls="$(gh_log "$project")"
 assert_contains "$calls" "stack init --base $trunk w/01-slice" "layer 1 is created on the plan's trunk, not the placeholder"
-assert_contains "$out" "placeholder, the checked-out branch, has no commits of its own" "and the run says why"
+assert_not_contains "$out" "won't be in the stack" "and nothing is reported as left out"
 assert_eq "1" "$(commits_between "$project" "$trunk" w/01-slice)" "layer 1 gets exactly one commit on the trunk"
 handoff="$(printf '%s\n' "$out" | sed -n '/the stack is built/,$p')"
 assert_not_contains "$handoff" "gh stack init" "the handoff has nothing to re-point"

@@ -129,7 +129,9 @@ assert_contains "$process_flat" "name any layer flagged as oversized" "the appro
 assert_contains "$process_flat" "most of the document" "self-check: a code-heavy plan is cut back"
 assert_contains "$process_flat" '<current-branch>-stack/' "the branch prefix defaults to one beside the current branch, not under it"
 assert_contains "$process_flat" "Every layer branch can be created" "self-check: no layer branch sits under an existing branch"
-assert_contains "$process_flat" "usually the repo's default branch" "the trunk is the branch the stack is published against"
+assert_contains "$process_flat" "repo's default branch, read from \`origin/HEAD\`" "the trunk is the repo's default branch, from origin/HEAD"
+assert_contains "$process_flat" "or \`main\` when there's no \`origin/HEAD\`" "falling back to main"
+assert_contains "$process_flat" "always starts the stack on the trunk" "the trunk is where the loop builds the stack"
 assert_contains "$process_flat" "replace bodies with signatures and assertions" "self-check: ... to signatures and assertions"
 
 # --- README planning step ---
