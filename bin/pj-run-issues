@@ -127,13 +127,15 @@
 # each issue is built on its own gh stack branch, one layer per issue, in plan
 # order, and still gets exactly one commit. Before anything runs, the loop
 # refuses if the plan isn't approved, the gh-stack extension isn't
-# available, or a layer's branch can't be created because an existing branch
-# is one of its parent paths. Per issue: a branch the stack already has is
+# available, or pj-issues validate finds a layer's branch can't be created
+# because an existing branch is one of its parent paths. Per issue: a branch the stack already has is
 # checked out (a run resumed after a stop carries on where it left off, never
 # duplicating or reordering a layer); otherwise the first layer starts the
 # stack on the checked-out branch with `gh stack init --base <branch>` --
-# the plan's trunk, or a sandbox worktree's own branch, refused only on a
-# detached HEAD -- and later ones go on top with `gh stack top` and
+# the plan's trunk, or a sandbox worktree's own branch when it has commits
+# the trunk doesn't (one level with the trunk is skipped, and the stack starts
+# on the trunk), refused only on a detached HEAD -- and later ones go on top
+# with `gh stack top` and
 # `gh stack add`. Every gh call reads
 # /dev/null, and a failing one stops the run. The end-of-run sweep runs on the
 # top layer. Publishing the stack stays the human's step.
@@ -158,10 +160,11 @@
 # `Status: final`, the repository untouched) and prints a handoff instead of
 # the usual closing lines: each layer bottom to top with its commit and both
 # review verdicts, the stack review, the verify result, the test plan and its
-# MT/EC cases, and `gh stack submit` as the next command -- plus, inside a
-# sandbox, the `gh stack init <layers>` to recreate the stack's metadata on the
-# host. A stack built on a branch other than the plan's trunk gets
-# `gh stack init --base <trunk> <layers>` instead, to point it at the trunk.
+# MT/EC cases, and `gh stack submit` as the next command (or, inside a
+# sandbox, pj-sbx-publish on the host). The stack's record lives in the shared
+# git directory, so the host already has it. A stack built on a branch other
+# than the plan's trunk gets `gh stack unstack --local` and
+# `gh stack init --base <trunk> <layers>` first, to point it at the trunk.
 # Publishing stays the human's step.
 #
 # Sets PJ_RUN_ISSUES=1 too, a separate marker meaning "an unattended loop run":
@@ -678,7 +681,18 @@ prepare_layer() {
 		log "stopped: a new stack needs a branch checked out, and HEAD is detached"
 		fail "a new stack is built on the checked-out branch, and HEAD is detached -- check out '$stack_trunk', or the branch to build on, and run again."
 	fi
-	if [ "$new_base" = "$stack_trunk" ]; then
+	# A sandbox worktree's own branch is usually an empty placeholder, level
+	# with the trunk. Building on it would only mean re-pointing the stack at
+	# the trunk by hand before publishing, so a branch with nothing of its own
+	# is skipped and the stack starts on the trunk directly. gh-stack does
+	# that from a linked worktree even while the trunk is checked out in
+	# another one (confirmed against v0.3.0).
+	if [ "$new_base" != "$stack_trunk" ] &&
+		git show-ref --verify --quiet "refs/heads/$stack_trunk" &&
+		[ "$(git rev-list --count "$stack_trunk..$new_base")" -eq 0 ]; then
+		say_phase git "starting the stack: $layer_branch on $stack_trunk ($new_base, the checked-out branch, has no commits of its own)"
+		new_base="$stack_trunk"
+	elif [ "$new_base" = "$stack_trunk" ]; then
 		say_phase git "starting the stack: $layer_branch on $stack_trunk"
 	else
 		say_phase git "starting the stack: $layer_branch on $new_base, the checked-out branch (the plan's trunk, $stack_trunk, is where it gets published)"
@@ -1187,8 +1201,11 @@ print_handoff() {
 	echo
 	handoff_base="$(stack_base)"
 	if [ "$handoff_base" != "$stack_trunk" ]; then
+		# gh-stack won't adopt branches that are already in a stack, so the
+		# old record has to go first (local tracking only).
 		echo "The stack was built on $handoff_base, not the plan's trunk, $stack_trunk. To publish"
-		echo "it against $stack_trunk, record it there before submitting:"
+		echo "it against $stack_trunk, record it there before submitting (pj-sbx-publish does this):"
+		echo "  gh stack unstack --local"
 		echo "  gh stack init --base $stack_trunk $(printf '%s ' $handoff_layers | sed 's/ $//')"
 		if ahead="$(git rev-list --count "$stack_trunk..$handoff_base" 2>/dev/null)" && [ "$ahead" -gt 0 ]; then
 			echo "$handoff_base has $ahead commit(s) that $stack_trunk doesn't; layer 1's pull request"
@@ -1198,11 +1215,12 @@ print_handoff() {
 	echo
 	echo "Then publish, from the host:"
 	echo "  gh stack submit    # you choose each pull request's title, description and draft state there"
-	if [ "$handoff_base" = "$stack_trunk" ] && [ -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ]; then
+	# gh-stack keeps its record in the repository's common git directory,
+	# which a sandbox mounts read-write at the same path, so the host already
+	# sees this stack: there is nothing to recreate there.
+	if [ -f "${PJ_SANDBOX_MARKER:-/etc/pj-sandbox}" ]; then
 		echo
-		echo "Only the branches travel back to the host, not gh-stack's own record of"
-		echo "the stack. If 'gh stack view' there doesn't show it, recreate it first:"
-		echo "  gh stack init $(printf '%s ' $handoff_layers | sed 's/ $//')"
+		echo "or 'pj-sbx-publish <task>' on the host, which checks the sandbox's integrity first."
 	fi
 }
 

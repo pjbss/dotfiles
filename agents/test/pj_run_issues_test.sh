@@ -1117,6 +1117,7 @@ make_stacked_repo() {
 
 gh_log() { cat "$(git -C "$1" rev-parse --absolute-git-dir)/stub-gh.log" 2>/dev/null || true; }
 commits_between() { git -C "$1" rev-list --count "$2..$3"; }
+line_of() { printf '%s\n' "$1" | { grep -n -F -e "$2" || true; } | head -1 | cut -d: -f1; }
 
 # --- a two-layer stack, from the trunk ---
 
@@ -1168,13 +1169,16 @@ assert_eq "" "$(gh_log "$project" | grep -v -e '--version' || true)" "and no gh 
 
 # --- a fresh stack off the plan's trunk: built on the checked-out branch ---
 #
-# A sandbox worktree already has its own branch. The stack is built on it,
-# and the plan's trunk is where it gets published, so the handoff says how
-# to point the stack there.
+# A sandbox worktree already has its own branch. When it carries work of its
+# own, the stack is built on it, and the plan's trunk is where it gets
+# published, so the handoff says how to point the stack there.
 
 project="$(make_stacked_repo stack-off-trunk)"
 trunk="$(git -C "$project" branch --show-current)"
 git -C "$project" checkout -q -b elsewhere
+echo "prework" > "$project/prework.txt"
+git -C "$project" add prework.txt
+git -C "$project" commit -q -m "Prework on elsewhere"
 STUB_GH_DIR="$STUBS" run_loop "$project"
 assert_exit_code 0 "$rc" "a fresh stacked run off the plan's trunk runs to completion"
 calls="$(gh_log "$project")"
@@ -1183,8 +1187,27 @@ assert_eq "1" "$(commits_between "$project" elsewhere w/01-slice)" "layer 1 gets
 assert_contains "$out" "reviewing the whole stack, elsewhere...w/02-slice" "the stack review covers only the layers, from the branch they were built on"
 handoff="$(printf '%s\n' "$out" | sed -n '/the stack is built/,$p')"
 assert_contains "$handoff" "built on elsewhere" "the handoff says what the stack was built on"
-assert_contains "$handoff" "gh stack init --base $trunk w/01-slice w/02-slice" "and how to point it at the plan's trunk"
-assert_not_contains "$handoff" "gh stack init w/01-slice" "instead of the sandbox's plain re-init line"
+assert_contains "$handoff" "gh stack unstack --local" "and how to point it at the plan's trunk: drop the old record"
+assert_contains "$handoff" "gh stack init --base $trunk w/01-slice w/02-slice" "then adopt the layers onto the trunk"
+assert_ok "dropping the record comes before adopting the layers" \
+	test "$(line_of "$handoff" "unstack --local")" -lt "$(line_of "$handoff" "init --base $trunk")"
+assert_contains "$handoff" "1 commit(s) that $trunk doesn't" "and warns that layer 1's pull request carries the branch's own commit"
+
+# A worktree branch level with the trunk is only a placeholder: building on it
+# would just mean re-pointing the stack by hand, so the stack starts on the
+# trunk directly.
+
+project="$(make_stacked_repo stack-level-branch)"
+trunk="$(git -C "$project" branch --show-current)"
+git -C "$project" checkout -q -b placeholder
+STUB_GH_DIR="$STUBS" run_loop "$project"
+assert_exit_code 0 "$rc" "a fresh stacked run on a branch level with the trunk runs to completion"
+calls="$(gh_log "$project")"
+assert_contains "$calls" "stack init --base $trunk w/01-slice" "layer 1 is created on the plan's trunk, not the placeholder"
+assert_contains "$out" "placeholder, the checked-out branch, has no commits of its own" "and the run says why"
+assert_eq "1" "$(commits_between "$project" "$trunk" w/01-slice)" "layer 1 gets exactly one commit on the trunk"
+handoff="$(printf '%s\n' "$out" | sed -n '/the stack is built/,$p')"
+assert_not_contains "$handoff" "gh stack init" "the handoff has nothing to re-point"
 
 no_gh="$fixture_root/no-gh-stack"
 mkdir -p "$no_gh"
@@ -1248,7 +1271,6 @@ assert_eq "" "$(gh_log "$project")" "an unstacked queue makes no gh calls at all
 # --- the whole-stack review, once the stack is drained ---
 
 # line_of TEXT NEEDLE -- the number of the first line of TEXT containing NEEDLE.
-line_of() { printf '%s\n' "$1" | { grep -n -F -e "$2" || true; } | head -1 | cut -d: -f1; }
 
 project="$(make_stacked_repo stack-review-ok)"
 env_log="$fixture_root/stack-review-ok-env.log"
@@ -1433,14 +1455,16 @@ assert_contains "$handoff" "issues/test-plan-stub.md" "and the test plan"
 assert_contains "$handoff" "MT-1" "with its manual cases"
 assert_contains "$handoff" "EC-1" "and charters"
 assert_contains "$handoff" "gh stack submit" "and the next command, publishing"
-assert_contains "$handoff" "gh stack init w/01-slice w/02-slice" "inside a sandbox, it gives the host-side gh stack init, layers bottom to top"
+assert_not_contains "$handoff" "gh stack init" "inside a sandbox, nothing needs recreating on the host: the stack's record is in the shared git directory"
+assert_contains "$handoff" "pj-sbx-publish" "and it points at the host-side publish command"
 assert_not_contains "$out" "review the branch one commit at a time" "the unstacked ending isn't printed too"
 
 project="$(make_stacked_repo stack-handoff-host)"
 RUN_MARKER="$fixture_root/no-sandbox-here" STUB_GH_DIR="$STUBS" run_loop "$project" --force
 assert_exit_code 0 "$rc" "a stacked run outside a sandbox (--force) also completes"
 assert_contains "$out" "gh stack submit" "it still hands off"
-assert_not_contains "$out" "gh stack init w/01-slice" "but without the sandbox's gh stack init line"
+assert_not_contains "$out" "gh stack init" "but without any re-init line"
+assert_not_contains "$out" "pj-sbx-publish" "or the sandbox's publish pointer"
 
 project="$(make_stacked_repo stack-handoff-notes)"
 STUB_GH_DIR="$STUBS" STUB_QUALITY_SEVERITY=note run_loop "$project"
