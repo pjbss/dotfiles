@@ -437,7 +437,9 @@ fi
 
 export PJ_ISSUES_DIR="$project_root/issues"
 
-"$BIN_DIR/pj-issues" validate >/dev/null || fail "the issue tree doesn't validate -- run 'pj-issues validate' and fix it before starting an unattended run"
+validate_out="$("$BIN_DIR/pj-issues" validate 2>&1)" ||
+	fail "the issue tree doesn't validate -- fix it before starting an unattended run:
+$validate_out"
 
 if [ -n "$(git status --porcelain)" ]; then
 	fail "the working tree is dirty. Each issue has to become exactly one reviewable commit, which isn't possible on top of uncommitted changes -- commit or stash them first."
@@ -465,16 +467,6 @@ if [ -n "$first_issue" ] && [ -n "$(pj_issues_branch "$first_issue")" ]; then
 	# Checked now, not when the stack is done: the run ends by finalizing it.
 	[ -n "$(pj_issues_doc_header "$plan_file" "Test plan")" ] ||
 		fail "$plan_ref has no 'Test plan:' line, so there is no test plan to finalize when the stack is done."
-	# A layer git can't create would otherwise stop the run mid-way, inside
-	# a gh call, after earlier layers were already built.
-	for open_issue in $(pj_issues_scan "$PJ_ISSUES_DIR"); do
-		open_branch="$(pj_issues_branch "$open_issue")"
-		[ -n "$open_branch" ] || continue
-		git show-ref --verify --quiet "refs/heads/$open_branch" && continue
-		if blocker="$(pj_branch_blocker "$open_branch")"; then
-			fail "layer branch '$open_branch' can't be created while a branch named '$blocker' exists -- git stores branches as paths. Change the branch prefix in $plan_ref and the '## Branch' of each issue to one that isn't '$blocker/'."
-		fi
-	done
 	say "stack mode: one gh stack branch per layer of $plan_ref, on $stack_trunk"
 fi
 

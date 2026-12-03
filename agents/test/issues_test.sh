@@ -389,4 +389,29 @@ write_layer "$tree" "012-c.md" "w/04-d" "issues/plan.md" 4 "- Blocked by \`issue
 validate_stack "$tree"
 assert_contains "$out" "$tree/012-c.md: the plan has no Stack row 4" "a layer with no Stack row is named"
 
+# --- a layer branch nested under an existing branch ---
+
+repo="$fixture_root/blocker-repo"
+git init -q "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+git -C "$repo" branch wtools-988
+git -C "$repo" branch team/ab-12
+blocker() { (cd "$repo" && pj_issues_branch_blocker "$1"); }
+assert_eq "wtools-988" "$(blocker wtools-988/01-x)" "pj_issues_branch_blocker names a branch that is the layer's parent path"
+assert_eq "team/ab-12" "$(blocker team/ab-12/stack/01-x)" "including one several levels up"
+assert_not_ok "nothing is in the way of a sibling prefix" blocker wtools-988-stack/01-x
+assert_not_ok "or of a branch with no slash" blocker wtools-988-01
+
+tree="$(stack_tree blocked-prefix)"
+git -C "$repo" branch w
+if out="$(cd "$repo" && pj_issues_validate_stack "$tree")"; then rc=0; else rc=$?; fi
+assert_exit_code 1 "$rc" "a layer branch nested under an existing branch fails stack validation"
+assert_contains "$out" "$tree/010-a.md: branch 'w/01-a' can't be created while a branch named 'w' exists" \
+	"naming the layer and the branch in its way"
+assert_contains "$out" "'w-stack/'" "and suggesting a prefix that isn't in the way"
+git -C "$repo" branch -D w >/dev/null
+git -C "$repo" branch w/01-a
+if out="$(cd "$repo" && pj_issues_validate_stack "$tree")"; then rc=0; else rc=$?; fi
+assert_exit_code 0 "$rc" "a layer whose branch already exists (a resumed stack) isn't flagged${out:+: $out}"
+
 assert_report

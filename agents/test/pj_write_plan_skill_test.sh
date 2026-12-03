@@ -127,6 +127,9 @@ assert_contains "$process_flat" "Setup, scaffolding and docs fold into the layer
 assert_contains "$process_flat" "in the summary given to the human" "self-check: an oversized layer is named in the summary"
 assert_contains "$process_flat" "name any layer flagged as oversized" "the approval step names oversized layers"
 assert_contains "$process_flat" "most of the document" "self-check: a code-heavy plan is cut back"
+assert_contains "$process_flat" '<current-branch>-stack/' "the branch prefix defaults to one beside the current branch, not under it"
+assert_contains "$process_flat" "Every layer branch can be created" "self-check: no layer branch sits under an existing branch"
+assert_contains "$process_flat" "usually the repo's default branch" "the trunk is the branch the stack is published against"
 assert_contains "$process_flat" "replace bodies with signatures and assertions" "self-check: ... to signatures and assertions"
 
 # --- README planning step ---

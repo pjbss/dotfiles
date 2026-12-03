@@ -327,6 +327,23 @@ pj_issues_plan_layer() {
 		sed -n 's/.*Layer \([0-9][0-9]*\).*/\1/p'
 }
 
+# pj_issues_branch_blocker BRANCH -- prints the existing branch that stops
+# BRANCH from being created, and succeeds, when one of BRANCH's parent paths
+# is itself a branch of the current repository: git stores refs as paths, so
+# while `wtools-988` exists, `wtools-988/01-x` can't. Fails when nothing is in
+# the way.
+pj_issues_branch_blocker() {
+	bb_path="$1"
+	while [ "${bb_path%/*}" != "$bb_path" ]; do
+		bb_path="${bb_path%/*}"
+		if git show-ref --verify --quiet "refs/heads/$bb_path"; then
+			printf '%s\n' "$bb_path"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # pj_issues_stack_problem MESSAGE -- prints one validate_stack problem and
 # counts it. Variables here are prefixed `vs_` because POSIX sh has no
 # `local`, and the helpers validate_stack calls set unprefixed globals.
@@ -349,7 +366,12 @@ pj_issues_stack_problem() {
 #   each layer blocked by the open issue just below it, and only the lowest
 #   open layer unblocked or sitting on a done issue;
 # - issue numbers follow layer order, and each branch equals its layer's
-#   `Branch` cell in the plan's `## Stack` table.
+#   `Branch` cell in the plan's `## Stack` table;
+# - inside a git repository, no open layer's branch that doesn't exist yet
+#   sits under an existing branch (`wtools-988/01-x` beside `wtools-988`),
+#   which git couldn't create. Most likely when the plan's prefix was named
+#   after the sandbox's own task branch, and cheapest to fix before the plan
+#   is approved rather than when a run starts.
 #
 # The loop builds one branch per layer on top of the one below, so any of
 # these going wrong means a stack built in the wrong order or onto the wrong
@@ -417,6 +439,19 @@ pj_issues_validate_stack() {
 		vs_seen="$vs_seen
 $vs_branch $vs_file"
 	done
+
+	# A layer branch git can't create would stop a run part-way, inside a gh
+	# call, after the layers below it were already built.
+	if git rev-parse --git-dir >/dev/null 2>&1; then
+		for vs_file in $vs_open; do
+			vs_branch="$(pj_issues_branch "$vs_file")"
+			[ -n "$vs_branch" ] || continue
+			git show-ref --verify --quiet "refs/heads/$vs_branch" && continue
+			if vs_blocker="$(pj_issues_branch_blocker "$vs_branch")"; then
+				pj_issues_stack_problem "$vs_file: branch '$vs_branch' can't be created while a branch named '$vs_blocker' exists -- git stores branches as paths. Change the plan's branch prefix (e.g. to '$vs_blocker-stack/') and each issue's '## Branch' to match"
+			fi
+		done
+	fi
 
 	# Open issues follow the plan's layer order and match its Stack rows. Done
 	# issues are left out: a plan replaced in place has new rows that the

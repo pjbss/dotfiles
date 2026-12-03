@@ -140,6 +140,15 @@ bare branch name `<prefix>/NN-<slug>`, without backticks, and each layer's
 number for every other layer. Mark an oversized layer in its
 `~non-test lines` cell, e.g. `520 (over ~400)`.
 
+`Trunk` is the branch the stack is published against, usually the repo's
+default branch (`main`), not the branch you happen to be on: a sandbox
+worktree sits on a placeholder branch named after its task, and the issue
+loop builds the stack on the trunk when that branch has no commits of its
+own. Default `Branch prefix` to `<current-branch>-stack/` (e.g.
+`wtools-988-stack/` on branch `wtools-988`). Never use an existing branch's
+name followed by `/`: git stores branches as paths, so `wtools-988/01-x`
+can't be created while `wtools-988` exists.
+
 ## Self-checks
 
 Before presenting the plan, check each of these and fix what fails:
@@ -158,6 +167,12 @@ Before presenting the plan, check each of these and fix what fails:
 - **Oversized layers are flagged.** Any layer over ~400 changed non-test
   lines is flagged in the Stack table and in the summary given to the human.
   It is a flag, not a refusal: the human decides whether to split it.
+- **Every layer branch can be created.** No `Branch` in the Stack table
+  sits under an existing branch: for each, `git show-ref --verify
+  refs/heads/<parent>` fails for every `/`-separated parent path. If one
+  succeeds, change the prefix (`<that-branch>-stack/`) before presenting the
+  plan; `pj-issues validate` refuses it later, after approval, when a fix
+  means re-approving.
 - **The plan stays code-light.** If code blocks make up most of the
   document, replace bodies with signatures and assertions. A plan longer
   than the code it describes has written the code instead.
