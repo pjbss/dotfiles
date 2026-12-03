@@ -18,6 +18,11 @@ DOTFILES_HOME="$(cd -P "$TEST_DIR/../.." && pwd)"
 
 AFFECTED="$DOTFILES_HOME/bin/pj-affected-tests"
 
+# Names the project root to the command. Inherited from an outer loop (this
+# suite runs as the gate of one), it would point every run below at that
+# loop's project instead of the fixture each test runs from.
+unset PJ_PROJECT_ROOT
+
 fixture_root="$(mktemp -d)"
 trap 'rm -rf "$fixture_root"' EXIT
 
@@ -166,11 +171,12 @@ assert_contains "$stdout_only" "no suite covers" "the no-suite message is on std
 
 # --- PJ_TEST_SCOPE=all -------------------------------------------------------
 
-repo="$(new_repo scope-all pkg/a pkg/b deep/er/pkg/c)"
+repo="$(new_repo scope-all pkg/a pkg/b deep/er/c deep/er/pkg/c)"
 printf 'changed\n' >> "$repo/pkg/a/src.txt"
 PJ_TEST_SCOPE=all run_affected "$repo"
 assert_exit_code 0 "$rc" "PJ_TEST_SCOPE=all exits 0 when every suite passes"
-assert_eq "deep/er/pkg/c pkg/a pkg/b" "$ran" "PJ_TEST_SCOPE=all runs every discoverable suite regardless of what changed"
+assert_eq "deep/er/c pkg/a pkg/b" "$ran" \
+	"PJ_TEST_SCOPE=all runs every suite regardless of what changed, as deep as the gate is resolved from and no deeper"
 
 repo="$(new_repo scope-all-clean pkg/a pkg/b)"
 PJ_TEST_SCOPE=all run_affected "$repo"
@@ -193,6 +199,35 @@ repo="$(new_repo scope-all-none)"
 PJ_TEST_SCOPE=all run_affected "$repo"
 assert_exit_code 0 "$rc" "PJ_TEST_SCOPE=all with no suites anywhere exits 0"
 assert_contains "$out" "no suite covers" "PJ_TEST_SCOPE=all with no suites anywhere says so"
+
+# --- a project below the repository root -----------------------------------
+
+# A monorepo subproject: the loop resolves its gate from app/, so neither the
+# repository root's suite nor a sibling package's may run as part of it.
+repo="$(new_repo nested . other/pkg app/a app/b)"
+PJ_TEST_SCOPE=all run_affected "$repo/app"
+assert_eq "app/a app/b" "$ran" "PJ_TEST_SCOPE=all runs only the suites inside the project"
+
+printf 'changed\n' >> "$repo/other/pkg/src.txt"
+printf 'changed\n' >> "$repo/README"
+run_affected "$repo/app"
+assert_eq "" "$ran" "a change outside the project runs no suite, not even the repository root's"
+assert_contains "$out" "no suite covers" "and says nothing covers it"
+
+printf 'changed\n' >> "$repo/app/b/src.txt"
+run_affected "$repo/app"
+assert_eq "app/b" "$ran" "a change inside the project selects its suite, relative to the project"
+
+if out="$(cd "$repo" && PJ_PROJECT_ROOT="$repo/app" "$AFFECTED" 2>&1)"; then rc=0; else rc=$?; fi
+assert_contains "$out" "=== b ===" "PJ_PROJECT_ROOT names the project when run from elsewhere"
+assert_not_contains "$out" "=== . ===" "and the directory it was run from isn't the project"
+git -C "$repo" checkout -q -- .
+
+git -C "$repo" branch nested-base
+printf 'changed\n' >> "$repo/other/pkg/src.txt"
+git -C "$repo" commit -qam "change a sibling package"
+run_affected "$repo/app" --since nested-base
+assert_eq "" "$ran" "--since ignores committed changes outside the project"
 
 # --- --since REF --------------------------------------------------------------
 

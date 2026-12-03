@@ -130,11 +130,14 @@ case "$command_name" in
 		;;
 
 	validate)
+		# Counted per problem, one per line printed, everywhere below.
 		problems=0
 
 		for issue_file in $(pj_issues_scan "$issues_dir") $(pj_issues_scan_done "$issues_dir"); do
-			if ! pj_issues_validate_file "$issue_file" "$issues_dir"; then
-				problems=$((problems + 1))
+			file_problems="$(pj_issues_validate_file "$issue_file" "$issues_dir" || true)"
+			if [ -n "$file_problems" ]; then
+				printf '%s\n' "$file_problems"
+				problems=$((problems + $(printf '%s\n' "$file_problems" | wc -l)))
 			fi
 		done
 

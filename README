@@ -315,7 +315,14 @@ schema this doesn't understand yet.
 
 The project needs a test command -- by default, a `make test` target: that's
 the loop's only real check that the work works, and the `Stop` hook uses it to
-refuse to let a session finish while it's red.
+refuse to let a session that writes code -- implementing or fixing -- finish
+while it's red. Reviewers and the commit run without it.
+
+`issues/` has to be gitignored: the loop stages with `git add -A`, and its run
+logs would otherwise be committed with each issue. A run whose `issues/` isn't
+ignored is refused before it starts. The loop exits 0 when the queue drains or
+`--max-issues` is reached, and 1 when it stops on an issue; an issue stopped
+on before its commit is moved back from `issues/done/` to `issues/`.
 
 The project is wherever you run the loop from, not the git root -- in a
 monorepo those aren't the same thing, and the repo root has neither this

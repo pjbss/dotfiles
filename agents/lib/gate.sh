@@ -14,6 +14,13 @@
 # a crawl or into running someone else's suite.
 PJ_GATE_PRUNED=".git node_modules venv .venv vendor target build dist"
 
+# How many levels below the project root discovery looks for a Makefile.
+# Depth-limited, so that on a large monorepo discovery stays a moment's work
+# and every suite it reports is a plausible answer to "which suite gates
+# this?". Shared by pj_gate_resolve and pj-affected-tests's full sweep, so the
+# suites the sweep runs are the ones the gate was resolved from.
+PJ_GATE_MAX_DEPTH=4
+
 # pj_gate_shell_word STRING -- STRING as one word for `sh -c`: bare when it is
 # only characters no shell treats specially, so the common case reads
 # naturally, and single-quoted otherwise, with each embedded ' closed, escaped
@@ -73,8 +80,8 @@ pj_gate_find_suites() {
 # Decides the gate for the project in the current directory, in this order:
 # EXPLICIT if given (run as given, since only running it can check it); an
 # executable ./.pj/test; `make test` at the root; the one `make -C <dir> test`
-# within four levels below it; pj-affected-tests when there are several. Sets
-# $pj_gate_cmd and returns 0, or sets
+# within $PJ_GATE_MAX_DEPTH levels below it; pj-affected-tests when there
+# are several. Sets $pj_gate_cmd and returns 0, or sets
 # $pj_gate_error to a message saying what to do and returns 1. Sets globals
 # rather than printing, so a caller can report the refusal its own way.
 pj_gate_resolve() {
@@ -103,10 +110,7 @@ pj_gate_resolve() {
 		return 0
 	fi
 
-	# Depth-limited, so that on a large monorepo this stays a moment's work
-	# and the candidates it reports back are all plausible answers to "which
-	# suite gates this?".
-	pj_gate_found="$(pj_gate_find_suites 4)"
+	pj_gate_found="$(pj_gate_find_suites "$PJ_GATE_MAX_DEPTH")"
 
 	if [ -z "$pj_gate_found" ]; then
 		pj_gate_error="no .pj/test and no 'make test' target under $PWD, so there is nothing to gate on. Commit an executable .pj/test at the project root to say what the gate is, or pass --test-cmd CMD to name it for this one run."

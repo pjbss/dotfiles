@@ -129,6 +129,19 @@ run_pj_issues "$broken" validate
 assert_exit_code 1 "$rc" "validate exits 1 when a blocker points at a nonexistent issue"
 assert_contains "$out" "077-ghost.md" "validate names the missing blocker"
 
+# The invalid issue sorts first, so a valid one is checked after it: its clean
+# result must not wipe out the problems already found.
+invalid_first="$fixture_root/invalid-first"
+mkdir -p "$invalid_first"
+printf '## What to build\n\nThing.\n\n## Blocked by\n\nNone - can start immediately\n' > "$invalid_first/001-a.md"
+write_issue "$invalid_first" "002-b.md" "None - can start immediately"
+
+run_pj_issues "$invalid_first" validate
+assert_exit_code 1 "$rc" "validate exits 1 when an invalid issue is followed by a valid one"
+assert_contains "$out" "001-a.md: missing '## Acceptance criteria' section" "validate names the invalid issue's problem"
+assert_not_contains "$out" "issues: ok" "validate doesn't call a tree with a problem ok"
+assert_contains "$out" "2 problem(s)" "validate counts each problem, not each file: a missing section and no criteria"
+
 # --- validate on a stacked tree ---
 
 # write_layer DIR NAME LAYER BLOCKED_BY_BODY -- an issue cut from a plan layer.
@@ -151,6 +164,12 @@ write_issue "$stacked" "003-loose.md" "- Blocked by \`issues/002-two.md\`"
 run_pj_issues "$stacked" validate
 assert_exit_code 1 "$rc" "validate exits 1 when an open issue has no branch beside stacked ones"
 assert_contains "$out" "003-loose.md: no '## Branch'" "validate names the unbranched issue"
+# Stack problems and file problems are counted alike: one per line printed.
+write_issue "$stacked" "004-thin.md" "- Blocked by \`issues/003-loose.md\`" "Nothing to check."
+run_pj_issues "$stacked" validate
+problem_lines="$(printf '%s\n' "$out" | grep -c '^/' || true)"
+assert_contains "$out" "004-thin.md: no acceptance criteria" "a file problem is reported beside the stack problems"
+assert_contains "$out" "$problem_lines problem(s)" "the total counts every problem line, file and stack alike"
 
 # --- the drained-queue signal the loop relies on ---
 

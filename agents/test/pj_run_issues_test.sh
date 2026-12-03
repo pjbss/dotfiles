@@ -81,24 +81,30 @@ say_stub() {
 issue_name="$(printf '%s' "$prompt" | grep -o '[0-9][0-9][0-9]-[A-Za-z0-9._-]*\.md' | head -1)"
 issue_file="issues/$issue_name"
 
+case "$prompt" in
+	*"pj-review-stack skill"*) call=stack ;;
+	*"requested changes in stack layer"*) call=stackfix ;;
+	*"pj-write-test-plan skill"*) call=testplan ;;
+	*"pj-review-quality skill"*) call=quality ;;
+	*"pj-review skill"*) call=review ;;
+	*"pj-commit skill"*) call=commit ;;
+	*"requested changes to your"*) call=remediate ;;
+	*"pj-tdd skill"*) call=tdd ;;
+	*) call=other ;;
+esac
+
 # One line per invocation, whatever it was asked to do, when a test wants to
 # check that every call path -- not just the implementing one -- got the same
 # environment. Kept outside the repo so it never becomes part of the work.
 if [ -n "${STUB_ENV_LOG:-}" ]; then
-	case "$prompt" in
-		*"pj-review-stack skill"*) call=stack ;;
-		*"requested changes in stack layer"*) call=stackfix ;;
-		*"pj-write-test-plan skill"*) call=testplan ;;
-		*"pj-review-quality skill"*) call=quality ;;
-		*"pj-review skill"*) call=review ;;
-		*"pj-commit skill"*) call=commit ;;
-		*"requested changes to your"*) call=remediate ;;
-		*"pj-tdd skill"*) call=tdd ;;
-		*) call=other ;;
-	esac
 	printf '%s PJ_TEST_DIR=%s PJ_TEST_CMD=%s PJ_PROJECT_ROOT=%s PJ_RUN_ISSUES=%s\n' "$call" \
 		"${PJ_TEST_DIR:-unset}" "${PJ_TEST_CMD:-unset}" "${PJ_PROJECT_ROOT:-unset}" "${PJ_RUN_ISSUES:-unset}" \
 		>> "$STUB_ENV_LOG"
+fi
+
+# Whether the Stop hook would be armed, per invocation.
+if [ -n "${STUB_STOP_LOG:-}" ]; then
+	printf '%s PJ_STOP_TESTS=%s\n' "$call" "${PJ_STOP_TESTS:-unset}" >> "$STUB_STOP_LOG"
 fi
 
 # Every prompt, in full, for a test that wants to check what none of them say.
@@ -458,6 +464,28 @@ assert_exit_code 1 "$rc" "refuses to start when the issue tree doesn't validate"
 assert_contains "$out" "validate" "the invalid-tree refusal points at pj-issues validate"
 git -C "$repo" checkout -q -- . 2>/dev/null || true
 
+# issues/ has to be ignored: the loop stages with `git add -A`, so its run logs
+# would otherwise be committed with the work.
+repo="$(make_repo unignored 1)"
+printf '' > "$fixture_root/unignored/.gitignore"
+git -C "$repo" commit -q -m "stop ignoring issues/" -- .gitignore
+env_log="$fixture_root/unignored-env.log"
+STUB_ENV_LOG="$env_log" run_loop "$repo"
+assert_exit_code 1 "$rc" "refuses to start when issues/ isn't gitignored"
+assert_contains "$out" "issues/ isn't gitignored" "the refusal names the problem, not a dirty tree"
+assert_contains "$out" "Add 'issues/' to .gitignore" "and says how to fix it"
+assert_not_contains "$out" "working tree is dirty" "rather than the misleading dirty-tree refusal"
+assert_not_ok "no claude invocation happened before the refusal" test -s "$env_log"
+
+# Tracked and ignored at once: the ignore rule doesn't stop `git add -A`
+# staging changes to files git already tracks.
+repo="$(make_repo trackedissues 1)"
+git -C "$repo" add -f issues/001-slice.md
+git -C "$repo" commit -q -m "track an issue"
+run_loop "$repo"
+assert_exit_code 1 "$rc" "refuses to start when part of issues/ is tracked"
+assert_contains "$out" "git rm -r --cached issues" "the refusal says how to untrack it"
+
 # === dry run ================================================================
 
 repo="$(make_repo dryrun 2)"
@@ -536,14 +564,25 @@ run_loop "$repo" --max-issues 1
 assert_exit_code 0 "$rc" "--max-issues exits 0"
 assert_eq "2" "$(git -C "$repo" log --oneline | wc -l | tr -d ' ')" "--max-issues 1 stops after exactly one issue"
 assert_ok "the second issue is left for a later run" test -f "$repo/issues/002-slice.md"
+assert_contains "$out" "done -- 1 issue(s) completed" "a run capped by --max-issues ends as done, not stopped"
+
+for bad in one 0 -1 ''; do
+	repo="$(make_repo "badmax-${bad:-empty}" 2)"
+	env_log="$fixture_root/badmax-${bad:-empty}-env.log"
+	STUB_ENV_LOG="$env_log" run_loop "$repo" --max-issues "$bad"
+	assert_exit_code 1 "$rc" "--max-issues '$bad' is refused"
+	assert_contains "$out" "positive whole number" "the --max-issues '$bad' refusal says what it wants"
+	assert_not_ok "no issue is started on --max-issues '$bad'" test -s "$env_log"
+done
 
 # === pj-tdd leaving an issue for a human ====================================
 
 repo="$(make_repo partial 2)"
 STUB_MODE=partial run_loop "$repo"
 unset STUB_MODE
-assert_exit_code 0 "$rc" "a partially-completed issue ends the run without erroring"
+assert_exit_code 1 "$rc" "an issue left for a human stops the run with a non-zero exit"
 assert_contains "$out" "left it for a human" "the run says the issue needs a human"
+assert_not_contains "$out" "done --" "a stopped run doesn't claim to be done"
 assert_ok "the unfinished issue stays in issues/, not done/" test -f "$repo/issues/001-slice.md"
 assert_eq "1" "$(git -C "$repo" log --oneline | wc -l | tr -d ' ')" "no commit is made for an unfinished issue"
 
@@ -554,6 +593,9 @@ STUB_MODE=nochanges run_loop "$repo"
 unset STUB_MODE
 assert_contains "$out" "produced no changes" "an issue that changed nothing stops the run"
 assert_contains "$out" "committing nothing" "the message says why that is worth stopping for"
+assert_exit_code 1 "$rc" "an issue that changed nothing exits non-zero"
+assert_ok "the issue is moved back out of done/, since nothing was committed for it" \
+	test -f "$repo/issues/001-slice.md"
 assert_eq "1" "$(git -C "$repo" log --oneline | wc -l | tr -d ' ')" "nothing is committed when nothing was built"
 assert_not_ok "there is nothing to review, so no reviewer is spent on it" \
 	test -d "$repo/issues/reviews"
@@ -616,6 +658,25 @@ repo="$(make_repo noreview-lenses 1)"
 STUB_ENV_LOG="$env_log" run_loop "$repo" --no-review
 assert_not_contains "$(cat "$env_log")" "review " "--no-review never invokes the spec review"
 assert_not_contains "$(cat "$env_log")" "quality " "--no-review never invokes the quality review"
+
+# === the Stop hook is armed only where code is written =====================
+
+# A reviewer runs with permissions disabled too, and a red suite at its Stop
+# hook would tell it to fix code. Inherited PJ_STOP_TESTS=1 has to be dropped
+# from those sessions as well.
+stop_project="$(make_repo stoptests 1)"
+stop_log="$fixture_root/stoptests-stop.log"
+PJ_STOP_TESTS=1 STUB_STOP_LOG="$stop_log" STUB_QUALITY_VERDICTS="changes-requested approved" \
+	run_loop "$stop_project"
+assert_exit_code 0 "$rc" "the Stop-hook fixture runs clean"
+for call in tdd remediate; do
+	assert_contains "$(cat "$stop_log")" "$call PJ_STOP_TESTS=1" "the $call session runs with the Stop hook armed"
+done
+for call in review quality commit; do
+	assert_contains "$(cat "$stop_log")" "$call PJ_STOP_TESTS=unset" "the $call session runs without it"
+done
+assert_eq "" "$(grep -v -e '^tdd PJ_STOP_TESTS=1$' -e '^remediate PJ_STOP_TESTS=1$' "$stop_log" | grep -v 'PJ_STOP_TESTS=unset$' || true)" \
+	"no other session is armed"
 
 # === two review lenses ======================================================
 
@@ -695,6 +756,7 @@ STUB_QUALITY_VERDICTS="maybe" run_loop "$repo"
 assert_exit_code 1 "$rc" "an unrecognized quality verdict stops the run"
 assert_contains "$out" "unrecognized verdict line 'Verdict: maybe'" "the stop quotes the line it couldn't read"
 assert_eq "1" "$(git -C "$repo" log --oneline | wc -l | tr -d ' ')" "nothing is committed on an unreadable verdict"
+assert_ok "an issue stopped on in review is moved back to issues/" test -f "$repo/issues/001-slice.md"
 
 repo="$(make_repo lenses-findings 1)"
 STUB_VERDICTS="changes-requested approved" STUB_QUALITY_VERDICTS="changes-requested approved" run_loop "$repo"
@@ -971,6 +1033,12 @@ git -C "$project" add -A
 git -C "$project" commit -q -m "make the suite red"
 run_loop "$project"
 assert_contains "$out" "'make -C backend test' is failing" "a red suite in the gate directory stops the run"
+assert_exit_code 1 "$rc" "a red gate makes the run exit non-zero"
+assert_not_contains "$out" "done --" "a run stopped by a red gate doesn't claim to be done"
+assert_ok "the issue is moved back to issues/, since it was never committed" \
+	test -f "$project/issues/001-slice.md"
+assert_not_ok "and is no longer filed as done" test -f "$project/issues/done/001-slice.md"
+assert_ok "its work is still in the tree" test -f "$project/stub-work-001-slice.txt"
 assert_contains "$out" "GATE_DETAIL_LINE" \
 	"a red gate prints the output on the spot -- the reason the run stopped shouldn't need a log dive"
 assert_not_ok "the next issue is never started" test -f "$project/stub-work-002-slice.txt"
@@ -1269,10 +1337,12 @@ trunk="$(git -C "$project" branch --show-current)"
 	mkdir -p issues/done && mv issues/001-slice.md issues/done/
 	sed -i.bak 's/^- \[ \]/- [x]/' issues/done/001-slice.md && rm issues/done/001-slice.md.bak
 	gh stack add w/02-slice >/dev/null </dev/null
-	# Resumed from the trunk, not from layer 1's tip, so layer 2's branch is
-	# somewhere other than HEAD: the one-commit check has to count from the
-	# branch it lands on, or layer 1's commit would be folded into layer 2's.
-	git checkout -q "$trunk"
+	# Resumed from the worktree's own branch, which isn't in the stack, as a
+	# sandbox run is: the trunk can't be checked out in a worktree. Layer 2's
+	# branch is somewhere other than HEAD, so the one-commit check has to
+	# count from the branch it lands on, or layer 1's commit would be folded
+	# into layer 2's.
+	git checkout -q -b placeholder "$trunk"
 )
 setup_calls="$(gh_log "$project" | wc -l | tr -d ' ')"
 STUB_GH_DIR="$STUBS" run_loop "$project"
@@ -1285,6 +1355,25 @@ assert_eq "1" "$(commits_between "$project" w/01-slice w/02-slice)" "and layer 2
 assert_ok "layer 2 still sits on layer 1's commit, rather than folding it in" \
 	git -C "$project" merge-base --is-ancestor w/01-slice w/02-slice
 assert_not_contains "$out" "rewinding" "checking out an existing layer isn't mistaken for a premature commit"
+
+# A run stopped by --max-issues, resumed from the branch it started on: layer
+# 2 doesn't exist yet, and the stack layer 1 began is the one to build on.
+project="$(make_stacked_repo stack-resume-capped)"
+trunk="$(git -C "$project" branch --show-current)"
+git -C "$project" checkout -q -b placeholder
+STUB_GH_DIR="$STUBS" run_loop "$project" --max-issues 1
+assert_exit_code 0 "$rc" "the first, capped run builds layer 1"
+# The stub implementer doesn't tick its criteria off, as pj-tdd does.
+sed -i.bak 's/^- \[ \]/- [x]/' "$project/issues/done/001-slice.md" && rm "$project/issues/done/001-slice.md.bak"
+git -C "$project" checkout -q placeholder
+setup_calls="$(gh_log "$project" | wc -l | tr -d ' ')"
+STUB_GH_DIR="$STUBS" run_loop "$project"
+assert_exit_code 0 "$rc" "the run resumed from the worktree's branch completes"
+resumed_calls="$(gh_log "$project" | sed "1,${setup_calls}d")"
+assert_not_contains "$resumed_calls" "stack init" "it starts no second stack"
+assert_contains "$resumed_calls" "stack add w/02-slice" "it adds layer 2 to the existing stack"
+assert_eq "1" "$(commits_between "$project" "$trunk" w/01-slice)" "layer 1 keeps its one commit"
+assert_eq "1" "$(commits_between "$project" w/01-slice w/02-slice)" "layer 2 is one commit on top of layer 1"
 
 # --- a gh stack call that fails ---
 
@@ -1382,9 +1471,14 @@ trunk="$(git -C "$project" branch --show-current)"
 env_log="$fixture_root/stack-fix-env.log"
 fix_logs="$fixture_root/stack-fix-prompts"
 mkdir -p "$fix_logs"
-STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" STUB_FIX_LOG_DIR="$fix_logs" \
+stop_log="$fixture_root/stack-fix-stop.log"
+STUB_GH_DIR="$STUBS" STUB_ENV_LOG="$env_log" STUB_STOP_LOG="$stop_log" STUB_FIX_LOG_DIR="$fix_logs" \
 	STUB_STACK_VERDICTS="changes-requested approved" run_loop "$project"
 assert_exit_code 0 "$rc" "blocking findings fixed in their layers, then re-approved, exit 0"
+assert_contains "$(cat "$stop_log")" "stackfix PJ_STOP_TESTS=1" "a stack-review fix runs with the Stop hook armed"
+for call in stack testplan; do
+	assert_contains "$(cat "$stop_log")" "$call PJ_STOP_TESTS=unset" "the $call session runs without it"
+done
 assert_eq "w/01-slice w/02-slice" "$(tr '\n' ' ' < "$fix_logs/order" | sed 's/ $//')" "each affected layer is fixed once, bottom first"
 assert_eq "2" "$(commits_between "$project" "$trunk" w/01-slice)" "layer 1 gets exactly one fix commit on top of its issue commit"
 assert_eq "2" "$(commits_between "$project" w/01-slice w/02-slice)" "and so does layer 2"

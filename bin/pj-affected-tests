@@ -17,19 +17,25 @@
 # The changed set is `git status --porcelain`, which reports staged, unstaged
 # and untracked paths alike, so the same rule holds inside the loop (which
 # stages everything before gating) and in a Stop hook firing over loose work.
-# Each changed path selects the nearest directory above it, up to the
-# repository root, whose Makefile has a `test:` target; each suite selected
-# runs once, as `make -C <dir> test`, in sorted order so two runs over the same
-# change read the same. Every suite runs even after one fails, and every
+# Each changed path inside the project selects the nearest directory above
+# it, up to the project root, whose Makefile has a `test:` target; each suite
+# selected runs once, as `make -C <dir> test`, in sorted order so two runs
+# over the same change read the same. Every suite runs even after one fails, and every
 # failure is reported.
 #
-# When nothing maps to a suite, the repository root's own suite runs if it has
+# The project root is $PJ_PROJECT_ROOT, else the current directory -- the
+# directory pj-run-issues resolved this gate from, which in a monorepo is one
+# subproject rather than the repository root. Changes outside it select
+# nothing, and suites outside it never run.
+#
+# When nothing maps to a suite, the project root's own suite runs if it has
 # one; otherwise this says on stdout that no suite covers the change and exits
 # 0. A gate that passes by finding nothing to do is the failure this command
 # exists to prevent, so finding nothing is never silent.
 #
 # PJ_TEST_SCOPE=all in the environment runs every suite discoverable below the
-# root, ignoring what changed -- the end-of-run sweep.
+# project root, ignoring what changed -- the end-of-run sweep. Discovery looks
+# as deep as agents/lib/gate.sh does when it resolves the gate.
 #
 # Vendored directories (.git, node_modules, venv, .venv, vendor, target, build,
 # dist) are never searched for suites: agents/lib/gate.sh's list, the same one
@@ -69,11 +75,15 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-root="$(git rev-parse --show-toplevel 2>/dev/null)" || fail "must be run from inside a git repository"
-cd "$root"
+root="${PJ_PROJECT_ROOT:-$PWD}"
+cd "$root" 2>/dev/null || fail "the project root, '$root', isn't a directory"
+git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
+# The project's path below the repository root, with a trailing slash, or
+# nothing at the root: git reports changed paths from the repository root.
+prefix="$(git rev-parse --show-prefix)"
 
 # suite_for PATH -- the nearest directory at or above PATH's own, up to the
-# repository root, that has a suite; prints nothing when none does.
+# project root, that has a suite; prints nothing when none does.
 suite_for() {
 	dir="$(dirname "$1")"
 	while :; do
@@ -87,13 +97,13 @@ suite_for() {
 }
 
 if [ "${PJ_TEST_SCOPE:-}" = "all" ]; then
-	suites="$(pj_gate_find_suites)"
+	suites="$(pj_gate_find_suites "$PJ_GATE_MAX_DEPTH")"
 else
 	if [ -n "$since" ]; then
 		# Checked first, because a mistyped REF would otherwise read as a
 		# change touching nothing -- and pass.
 		git rev-parse --verify --quiet "$since^{commit}" >/dev/null || fail "--since: '$since' is not a commit in this repository"
-		changed="$(git diff --name-only "$since...HEAD")"
+		changed="$(git diff --name-only --relative "$since...HEAD")"
 	else
 		# -z is what keeps paths unquoted (so one with a space in it is still
 		# that path), and there a rename or copy is its entry's path followed
@@ -101,10 +111,14 @@ else
 		# -uall lists the files inside a new untracked directory rather than
 		# the directory, which matters when that directory is a whole new
 		# package.
+		# Paths outside the project are dropped and the rest made relative
+		# to it.
 		changed="$(
 			git status --porcelain -z -uall | tr '\0' '\n' | awk '
 				from { print; from = 0; next }
 				{ print substr($0, 4); if (substr($0, 1, 2) ~ /[RC]/) from = 1 }
+			' | awk -v prefix="$prefix" '
+				index($0, prefix) == 1 { print substr($0, length(prefix) + 1) }
 			'
 		)"
 	fi

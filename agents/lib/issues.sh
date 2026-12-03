@@ -150,47 +150,49 @@ pj_issues_unchecked_criteria() {
 # things that silently break an unattended run: a missing section the loop
 # reads, a blocker pointing at a file that doesn't exist, an empty acceptance
 # criteria list (nothing for the reviewer to check against), and unfinished
-# criteria on an issue already filed as done.
+# criteria on an issue already filed as done. Variables are prefixed `vf_`
+# because POSIX sh has no `local`, and a caller counting problems of its own
+# must not have its counter reset by this one.
 pj_issues_validate_file() {
-	issue_file="$1"
-	issues_dir="$2"
-	problems=0
+	vf_file="$1"
+	vf_dir="$2"
+	vf_problems=0
 
-	for heading in "What to build" "Acceptance criteria" "Blocked by"; do
-		if ! grep -qxF "## $heading" "$issue_file"; then
-			echo "$issue_file: missing '## $heading' section"
-			problems=$((problems + 1))
+	for vf_heading in "What to build" "Acceptance criteria" "Blocked by"; do
+		if ! grep -qxF "## $vf_heading" "$vf_file"; then
+			echo "$vf_file: missing '## $vf_heading' section"
+			vf_problems=$((vf_problems + 1))
 		fi
 	done
 
-	if [ -z "$(pj_issues_section "$issue_file" "Acceptance criteria" 2>/dev/null | sed -n 's/^- \[[ x]\] *//p')" ]; then
-		echo "$issue_file: no acceptance criteria -- nothing for a reviewer to verify against"
-		problems=$((problems + 1))
+	if [ -z "$(pj_issues_section "$vf_file" "Acceptance criteria" 2>/dev/null | sed -n 's/^- \[[ x]\] *//p')" ]; then
+		echo "$vf_file: no acceptance criteria -- nothing for a reviewer to verify against"
+		vf_problems=$((vf_problems + 1))
 	fi
 
-	for blocker in $(pj_issues_blockers "$issue_file"); do
-		if [ ! -f "$issues_dir/$blocker" ] && [ ! -f "$issues_dir/done/$blocker" ]; then
-			echo "$issue_file: blocked by 'issues/$blocker', which doesn't exist"
-			problems=$((problems + 1))
+	for vf_blocker in $(pj_issues_blockers "$vf_file"); do
+		if [ ! -f "$vf_dir/$vf_blocker" ] && [ ! -f "$vf_dir/done/$vf_blocker" ]; then
+			echo "$vf_file: blocked by 'issues/$vf_blocker', which doesn't exist"
+			vf_problems=$((vf_problems + 1))
 		fi
 
-		if [ "$blocker" = "$(basename "$issue_file")" ]; then
-			echo "$issue_file: blocks itself"
-			problems=$((problems + 1))
+		if [ "$vf_blocker" = "$(basename "$vf_file")" ]; then
+			echo "$vf_file: blocks itself"
+			vf_problems=$((vf_problems + 1))
 		fi
 	done
 
-	case "$issue_file" in
-		"$issues_dir"/done/*)
-			unchecked="$(pj_issues_unchecked_criteria "$issue_file")"
-			if [ -n "$unchecked" ]; then
-				echo "$issue_file: in done/ with unchecked acceptance criteria"
-				problems=$((problems + 1))
+	case "$vf_file" in
+		"$vf_dir"/done/*)
+			vf_unchecked="$(pj_issues_unchecked_criteria "$vf_file")"
+			if [ -n "$vf_unchecked" ]; then
+				echo "$vf_file: in done/ with unchecked acceptance criteria"
+				vf_problems=$((vf_problems + 1))
 			fi
 			;;
 	esac
 
-	[ "$problems" -eq 0 ]
+	[ "$vf_problems" -eq 0 ]
 }
 
 # pj_issues_find_cycle ISSUES_DIR

@@ -120,12 +120,26 @@
 # credential that isn't in the environment can't be exfiltrated by a prompt
 # injection sitting in the repo it was pointed at.
 #
-# Sets PJ_STOP_TESTS=1, which arms the Stop hook: a session cannot finish while
-# the gate is red, and PJ_TEST_CMD and PJ_PROJECT_ROOT so that hook runs the
-# same command from the same place this loop does -- the agent's own working
+# Sets PJ_STOP_TESTS=1 for the sessions that write code -- implementing (tdd)
+# and fixing (fix) -- which arms the Stop hook: such a session cannot finish
+# while the gate is red. Reviewers, the commit, the stack review and the test
+# plan run without it: they change no code, so a red gate is not theirs to
+# fix, and each would otherwise pay for a full gate run on the way out. Every
+# session gets PJ_TEST_CMD and PJ_PROJECT_ROOT, so that hook runs the same
+# command from the same place this loop does -- the agent's own working
 # directory is the project root, which in a monorepo has no Makefile, and the
 # hook skips silently when it finds none. The session-start hook reads the same
-# PJ_TEST_CMD to tell the agent what its gate is.
+# PJ_TEST_CMD to tell the agent what its gate is. PJ_PROJECT_ROOT is exported
+# to the gate too, so pj-affected-tests selects suites from this project.
+#
+# `issues/` has to be gitignored: the loop stages with `git add -A`, and its
+# run logs under issues/runs/ would otherwise land in every issue's commit.
+# A run whose issues/ isn't ignored is refused before anything starts.
+#
+# Exits 0 when the queue drains or --max-issues is reached, and 1 whenever the
+# run stops on an issue, so a caller can tell a finished run from a stopped one.
+# An issue stopped on after pj-tdd filed it under issues/done/, with no commit
+# made for it, is moved back to issues/, so a later run picks it up again.
 #
 # Stack mode. When the queue was cut from a plan (its issues carry `## Branch`),
 # each issue is built on its own gh stack branch, one layer per issue, in plan
@@ -392,6 +406,10 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--max-issues)
 			[ $# -ge 2 ] || fail "--max-issues needs a number"
+			case "$2" in
+				'' | *[!0-9]*) fail "--max-issues needs a positive whole number, not '$2'" ;;
+			esac
+			[ "$2" -gt 0 ] || fail "--max-issues needs a positive whole number, not '$2'"
 			max_issues="$2"; shift 2 ;;
 		--test-cmd)
 			[ $# -ge 2 ] && [ -n "$2" ] || fail "--test-cmd needs a command, e.g. --test-cmd 'make -C backend test'"
@@ -425,6 +443,7 @@ esac
 
 git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
 project_root="$PWD"
+export PJ_PROJECT_ROOT="$project_root"
 
 [ -d issues ] || fail "no issues/ directory in $project_root -- this loop takes the directory you run it from as the project, not the repository root, so cd to wherever issues/ lives. If the work isn't planned yet, start with pj-write-prd, pj-write-plan and pj-plan-issues."
 command -v claude >/dev/null 2>&1 || fail "claude is not on PATH"
@@ -450,6 +469,12 @@ export PJ_ISSUES_DIR="$project_root/issues"
 validate_out="$("$BIN_DIR/pj-issues" validate 2>&1)" ||
 	fail "the issue tree doesn't validate -- fix it before starting an unattended run:
 $validate_out"
+
+# Checked before the dirty-tree refusal, which an untracked, unignored issues/
+# would trip for a reason that refusal doesn't name.
+if ! git check-ignore -q issues/runs/x || [ -n "$(git ls-files -- issues | head -n 1)" ]; then
+	fail "issues/ isn't gitignored in $project_root. It is working state: this loop stages with 'git add -A', so its run logs would land in every issue's commit. Add 'issues/' to .gitignore (and 'git rm -r --cached issues' if any of it is tracked), commit that, and run again."
+fi
 
 if [ -n "$(git status --porcelain)" ]; then
 	fail "the working tree is dirty. Each issue has to become exactly one reviewable commit, which isn't possible on top of uncommitted changes -- commit or stash them first."
@@ -532,6 +557,7 @@ run_claude_sink() {
 # the thing you needed. Returns claude's own exit status.
 #
 # PHASE is the label every line of this invocation carries (tdd, rev, fix).
+# It also decides whether the Stop hook is armed: only tdd and fix write code.
 # claude's default text output would print nothing at all until the phase ends
 # and then emit one undifferentiated blob -- which is least acceptable in
 # exactly this case, since the reason to watch an unattended run is to see, as
@@ -554,6 +580,11 @@ run_claude() {
 
 	claude_status_file="$(mktemp)"
 
+	case "$phase" in
+		tdd | fix) stop_tests_env="PJ_STOP_TESTS=1" ;;
+		*) stop_tests_env="" ;;
+	esac
+
 	# The sink is built with `set --` so the pipeline below has no unquoted
 	# expansion in it -- `$@` carries the renderer's arguments, escape
 	# sequence and all, as single words under `set -u`.
@@ -574,12 +605,12 @@ run_claude() {
 	fi
 
 	{
-		# shellcheck disable=SC2086  # deliberate splitting: both are flag lists
+		# shellcheck disable=SC2086  # deliberate splitting: flag lists, and one assignment or none
 		env -u GH_TOKEN -u GITHUB_TOKEN \
 			-u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
 			-u AWS_PROFILE -u AWS_REGION -u AWS_DEFAULT_REGION \
-			-u PJ_TEST_DIR \
-			PJ_STOP_TESTS=1 PJ_RUN_ISSUES=1 PJ_TEST_CMD="$test_cmd" PJ_PROJECT_ROOT="$project_root" \
+			-u PJ_TEST_DIR -u PJ_STOP_TESTS \
+			$stop_tests_env PJ_RUN_ISSUES=1 PJ_TEST_CMD="$test_cmd" PJ_PROJECT_ROOT="$project_root" \
 			claude -p "$prompt" \
 			--dangerously-skip-permissions \
 			$format_args \
@@ -660,10 +691,33 @@ run_gh() {
 	fi
 }
 
+# existing_plan_layer -- the highest of the plan's layer branches, from layer
+# 1 up to the current issue's own, that already exists locally; fails when
+# none does.
+existing_plan_layer() {
+	epl_last="$(pj_issues_plan_layer "$issue_path")"
+	epl_found=""
+	epl_n=1
+	while [ "$epl_n" -le "${epl_last:-0}" ]; do
+		epl_branch="$(pj_issues_plan_layer_branch "$plan_file" "$epl_n")"
+		if [ -n "$epl_branch" ] && git show-ref --verify --quiet "refs/heads/$epl_branch"; then
+			epl_found="$epl_branch"
+		fi
+		epl_n=$((epl_n + 1))
+	done
+	[ -n "$epl_found" ] && printf '%s\n' "$epl_found"
+}
+
 # prepare_layer BRANCH -- puts the working tree on BRANCH, the gh stack layer
 # the next issue is built on. A branch the stack already has (a resumed run)
 # is checked out; otherwise a new stack starts, or the branch is added on
 # top of the existing one -- the only place gh-stack v0.3.0 allows an add.
+#
+# `gh stack view` fails whenever the checked-out branch isn't part of a stack,
+# which is the case for a run resumed from the sandbox worktree's own branch.
+# So before deciding there is no stack, a layer branch of the plan that
+# already exists is checked out and the stack asked for again: the stack the
+# earlier run built is the one to carry on, never a second one beside it.
 #
 # A new stack starts on the plan's trunk, the branch it gets published
 # against, whatever is checked out. In a sandbox worktree that's the
@@ -675,7 +729,20 @@ run_gh() {
 prepare_layer() {
 	layer_branch="$1"
 
-	if stack_json="$(gh stack view --json </dev/null 2>/dev/null)"; then
+	stack_json="$(gh stack view --json </dev/null 2>/dev/null)" || stack_json=""
+	if [ -z "$stack_json" ] && resume_branch="$(existing_plan_layer)"; then
+		say_phase git "checking out $resume_branch, an existing layer branch of the plan, to find the stack it belongs to"
+		git checkout -q "$resume_branch" || {
+			log "stopped: couldn't check out $resume_branch"
+			fail "couldn't check out $resume_branch"
+		}
+		stack_json="$(gh stack view --json </dev/null 2>/dev/null)" || {
+			log "stopped: $resume_branch exists, but gh stack doesn't place it in a stack"
+			fail "$resume_branch, a layer of $plan_ref, already exists, but 'gh stack view' doesn't place it in a stack -- starting a new stack would build a second one beside it. Adopt the existing layers with 'gh stack init --base $stack_trunk <layers>', or delete them, and run again."
+		}
+	fi
+
+	if [ -n "$stack_json" ]; then
 		if printf '%s' "$stack_json" | pj_stack_layers | grep -qxF "$layer_branch"; then
 			say_phase git "resuming on $layer_branch, which the stack already has"
 			git checkout -q "$layer_branch" || {
@@ -745,6 +812,26 @@ require_one_commit() {
 	fi
 }
 
+# restore_issue -- moves the issue being worked on, $in_flight, back from
+# issues/done/ to issues/ when nothing has been committed for it, so the queue
+# says what the branch does: it isn't done, and a later run must not skip it.
+# The work itself stays in the tree. Called once the loop ends and, through
+# the EXIT trap, on every stop that exits from inside it. Never fails, so it
+# can't change the status the run exits with.
+in_flight=""
+restore_issue() {
+	if [ -n "$in_flight" ] && [ -f "issues/done/$in_flight" ] &&
+		[ "$(git rev-parse HEAD 2>/dev/null || true)" = "$commit_before" ]; then
+		mkdir -p issues
+		if mv "issues/done/$in_flight" "issues/$in_flight" 2>/dev/null; then
+			say "moved $in_flight back to issues/ -- nothing was committed for it, so a later run picks it up again"
+			log "moved $in_flight back to issues/" || true
+		fi
+	fi
+	in_flight=""
+}
+trap restore_issue EXIT
+
 completed=0
 # Set by every break that ends the run on a problem rather than on a drained
 # queue or --max-issues, so the sweep below can tell the two apart.
@@ -781,6 +868,7 @@ while :; do
 	# Taken after the layer's branch is in place, so the premature-commit
 	# rewind and the one-commit check below are per layer.
 	commit_before="$(git rev-parse HEAD)"
+	in_flight="$issue_name"
 
 	run_claude "Use the pj-tdd skill to implement exactly this one issue: $issue_path
 
@@ -873,13 +961,10 @@ passes. Do not start any other issue. Do not push." "$issue_log" tdd || {
 		if [ "$remediations" -ge "$max_remediations" ]; then
 			say_phase rev "still changes-requested after $remediations remediation passes -- stopping for a human"
 			log "stopped: $issue_name unresolved after $remediations remediation passes"
-			# Back out of done/ so the queue reflects reality: this issue is
-			# not finished, and a later run must not skip it. The work itself
-			# stays staged in the tree, unreviewed and uncommitted, which is
-			# exactly what it is -- there is no commit to disown, because none
-			# was ever made.
-			mkdir -p issues
-			mv "issues/done/$issue_name" "issues/$issue_name"
+			# The work stays staged in the tree, unreviewed and uncommitted,
+			# which is exactly what it is -- there is no commit to disown,
+			# because none was ever made.
+			restore_issue
 			say_phase rev "the work is left staged and uncommitted in the working tree; $verdict_file and $quality_file say what is wrong"
 			exit 1
 		fi
@@ -939,11 +1024,14 @@ Do not change any code. Do not push." \
 	}
 
 	require_one_commit "$issue_name" issue
+	in_flight=""
 
 	completed=$((completed + 1))
 	say_ok loop "committed $issue_name as $(git rev-parse --short HEAD)"
 	log "committed $issue_name as $(git rev-parse HEAD)"
 done
+
+restore_issue
 
 # --- the full sweep, once every issue is in --------------------------------
 #
@@ -1261,8 +1349,13 @@ if [ -n "$stack_approved" ]; then
 	exit 0
 fi
 
-say_ok loop "done -- $completed issue(s) completed this run"
-log "finished: $completed issue(s)"
+if [ -n "$stopped_early" ]; then
+	say_bad loop "stopped -- $completed issue(s) completed this run before the one it stopped on"
+	log "stopped early after $completed issue(s)"
+else
+	say_ok loop "done -- $completed issue(s) completed this run"
+	log "finished: $completed issue(s)"
+fi
 
 echo
 "$BIN_DIR/pj-issues" status
@@ -1276,5 +1369,6 @@ say "review the branch one commit at a time: git log --oneline $(git rev-parse -
 if [ -f issues/manual-tests.md ]; then
 	say "then work through the checks no test can make: issues/manual-tests.md"
 fi
-exit
+[ -z "$stopped_early" ] || exit 1
+exit 0
 }
