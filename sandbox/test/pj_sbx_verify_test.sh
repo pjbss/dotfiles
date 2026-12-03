@@ -135,4 +135,37 @@ assert_exit_code 0 "$rc" "a clean sandbox tears down with no --force needed"
 assert_contains "$out" "integrity check passed" "a clean teardown reports the check passed"
 assert_not_ok "a clean teardown removes the render artifact" test -e "$vm_config"
 
+# --- the task worktree's .git repointed at a gitdir the sandbox built ---
+#
+# The guest can rewrite /workspace/.git, so a gitdir whose config sets
+# core.fsmonitor runs on the host at the next `git status` in the worktree --
+# and nothing in the real gitdir changed. Verify must catch it without
+# running git in the worktree itself.
+
+worktree="$fixture_root/myrepo-worktree-some-task"
+git -C "$repo_root" worktree add -q -b some-task "$worktree"
+sandbox_gitdir_manifest_write "$gitdir" "$manifest"
+
+run_in_repo "$VERIFY" some-task
+assert_exit_code 0 "$rc" "a sandbox with an untouched worktree verifies clean${out:+: $out}"
+
+marker="$fixture_root/payload-ran"
+printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$marker" > "$fixture_root/payload.sh"
+chmod +x "$fixture_root/payload.sh"
+git init -q "$fixture_root/evil"
+git -C "$fixture_root/evil" config core.fsmonitor "$fixture_root/payload.sh"
+cp "$worktree/.git" "$fixture_root/dotgit.bak"
+printf 'gitdir: %s\n' "$fixture_root/evil/.git" > "$worktree/.git"
+
+run_in_repo "$VERIFY" some-task
+assert_exit_code 1 "$rc" "a worktree .git repointed at another gitdir fails verification"
+assert_contains "$out" "REDIRECTED: " "the report flags a redirect"
+assert_contains "$out" "myrepo-worktree-some-task/.git no longer reads" "naming the worktree's .git"
+assert_contains "$out" "FAILED INTEGRITY CHECK" "as an integrity failure"
+assert_not_ok "verifying never ran the planted gitdir's fsmonitor" test -e "$marker"
+
+cp "$fixture_root/dotgit.bak" "$worktree/.git"
+run_in_repo "$VERIFY" some-task
+assert_exit_code 0 "$rc" "restoring the .git file verifies clean again${out:+: $out}"
+
 assert_report

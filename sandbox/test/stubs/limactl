@@ -1,0 +1,66 @@
+#!/bin/sh
+# A stand-in for Lima's `limactl`, for tests that drive pj-sbx-teardown and
+# pj-sbx-publish without a VM. One instance's state lives in $LIMA_STUB_STATE:
+# a file holding `Running` or `Stopped`, or no file when Lima has no such
+# instance. Every call is appended to $LIMA_STUB_LOG as `limactl ARGS...`.
+#
+#   limactl list NAME                     exit 1 when there's no instance
+#   limactl list --format '{{.Status}}' NAME
+#                                         print its status
+#   limactl stop [--force] NAME           Running -> Stopped; on an instance
+#                                         that isn't running, fails the way
+#                                         Lima does
+#   limactl delete [--force] NAME         remove it; without --force, refuses
+#                                         a running instance
+#
+# $LIMA_STUB_ON_STOP, when set, is a shell command run just before a stop
+# takes effect -- the guest's last write before it goes down.
+# $LIMA_STUB_FAIL_DELETE=1 makes delete fail.
+
+set -eu
+
+: "${LIMA_STUB_STATE:?}"
+log="${LIMA_STUB_LOG:-/dev/null}"
+printf 'limactl %s\n' "$*" >> "$log"
+
+state() { cat "$LIMA_STUB_STATE" 2>/dev/null || true; }
+
+cmd="$1"
+shift
+force=""
+format=""
+while [ $# -gt 1 ]; do
+	case "$1" in
+		--force | -f) force=1; shift ;;
+		--format) format="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+
+case "$cmd" in
+	list)
+		[ -n "$(state)" ] || exit 1
+		[ -z "$format" ] || state
+		;;
+	stop)
+		if [ "$(state)" != Running ]; then
+			echo "FATA[0000] expected status \"Running\", got \"$(state)\"" >&2
+			exit 1
+		fi
+		[ -z "${LIMA_STUB_ON_STOP:-}" ] || sh -c "$LIMA_STUB_ON_STOP"
+		echo Stopped > "$LIMA_STUB_STATE"
+		;;
+	delete)
+		[ -n "$(state)" ] || { echo "FATA[0000] no such instance" >&2; exit 1; }
+		[ -z "${LIMA_STUB_FAIL_DELETE:-}" ] || { echo "FATA[0000] delete failed" >&2; exit 1; }
+		if [ "$(state)" = Running ] && [ -z "$force" ]; then
+			echo "FATA[0000] instance is running, run \`limactl stop\` first" >&2
+			exit 1
+		fi
+		rm -f "$LIMA_STUB_STATE"
+		;;
+	*)
+		echo "stub limactl: unsupported command '$cmd'" >&2
+		exit 1
+		;;
+esac

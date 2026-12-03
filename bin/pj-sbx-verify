@@ -16,6 +16,10 @@
 # difference. The check runs entirely on the host, so it holds even though the
 # guest has passwordless sudo and could disable any guard placed inside the VM.
 #
+# It also checks the task worktree's `.git` file still points at this repo's
+# own gitdir: the worktree is /workspace, so the guest could otherwise point it
+# at a gitdir of its own making, whose config and hooks the manifest never sees.
+#
 # Objects and refs are deliberately not covered: commits, branches and merges
 # made inside the sandbox are the work it exists to do.
 #
@@ -48,6 +52,8 @@ done
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 . "$DOTFILES_HOME/sandbox/lib/gitdir_guard.sh"
 
+sandbox_host_git_harden
+
 task_name="${1:-}"
 
 if [ -z "$task_name" ]; then
@@ -67,8 +73,14 @@ repo_name="$(sandbox_repo_name "$repo_gitdir")"
 instance_name="$(sandbox_instance_name "$task_name")"
 sandbox_root="$(sandbox_root_for "$repo_name")"
 manifest_path="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
+worktree_record="$sandbox_root/lima-configs/$instance_name.worktree"
+if [ -f "$worktree_record" ]; then
+	worktree_path="$(cat "$worktree_record")"
+else
+	worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
+fi
 
-if differences="$(sandbox_gitdir_verify "$repo_gitdir" "$manifest_path")"; then
+if differences="$(sandbox_gitdir_verify "$repo_gitdir" "$manifest_path" "$worktree_path")"; then
 	printf "%spj-sbx-verify:%s '%s' is clean -- nothing outside objects/refs changed in %s\n" \
 		"$C_CYAN" "$C_RESET" "$instance_name" "$repo_gitdir"
 	exit 0
@@ -81,7 +93,9 @@ fi
 	printf 'Nothing a sandbox does legitimately touches these files. Until you have\n'
 	printf 'inspected them, treat this repo as capable of running code on this host:\n'
 	printf 'a file under hooks/ runs on the next host-side git command, and config\n'
-	printf 'can do the same via core.hooksPath, filter.*.clean, or an ext:: remote.\n\n'
+	printf 'can do the same via core.hooksPath, filter.*.clean, or an ext:: remote.\n'
+	printf 'A REDIRECTED worktree .git sends git in that worktree to a gitdir the\n'
+	printf 'sandbox chose.\n\n'
 	printf 'Inspect, then re-run teardown with --force once you are satisfied:\n'
 	printf '  ls -la %s/hooks\n' "$repo_gitdir"
 	printf '  git -C %s config --list --show-origin\n\n' "$repo_root"

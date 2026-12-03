@@ -21,9 +21,20 @@
 #
 # In order:
 #
-# 1. pj-sbx-verify. A sandbox that wrote to the host's git directory is
-#    refused before any git or gh command runs against it -- the files it
-#    covers are exactly the ones that make the host execute code.
+# 1. Stops the VM, then runs pj-sbx-verify. Stopped first so the guest can't
+#    change anything between the check and the git and gh commands that
+#    follow it; publishing needs nothing from the VM, which is left stopped
+#    (`limactl start <task>` brings it back). A sandbox that wrote to the
+#    host's git directory, or repointed its worktree's `.git`, is refused
+#    before any git or gh command runs against it -- those are exactly the
+#    files that make the host execute code.
+#
+#    Every git command from here on, gh's included, runs with GIT_DIR and
+#    GIT_WORK_TREE naming the worktree explicitly, and with core.fsmonitor
+#    off and core.hooksPath=/dev/null. That includes the push: your pre-push
+#    hooks don't run. A hooks path inside the repo (husky's `.husky/`, say) is
+#    files the sandbox wrote, so running hooks would mean running its code.
+#    Run the hooks yourself before publishing if you rely on them.
 # 2. In the task's worktree, reads the stack with `gh stack view --json`.
 #    gh-stack keeps its record in the repository's common git directory, which
 #    the sandbox mounts read-write, so the stack the loop built in the VM is
@@ -68,8 +79,12 @@ done
 
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 . "$DOTFILES_HOME/sandbox/lib/worktree.sh"
+. "$DOTFILES_HOME/sandbox/lib/gitdir_guard.sh"
+. "$DOTFILES_HOME/sandbox/lib/vm.sh"
 . "$DOTFILES_HOME/agents/lib/issues.sh"
 . "$DOTFILES_HOME/agents/lib/stack.sh"
+
+sandbox_host_git_harden
 
 fail() {
 	printf "%spj-sbx-publish:%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
@@ -134,7 +149,13 @@ repo_name="$(sandbox_repo_name "$repo_gitdir")"
 instance_name="$(sandbox_instance_name "$task_name")"
 sandbox_root="$(sandbox_root_for "$repo_name")"
 
-# --- 1. integrity, before anything touches the repository ---
+# --- 1. stop the VM, then integrity, before anything touches the repository ---
+
+was_running=""
+[ "$(sandbox_vm_status "$instance_name")" = Running ] && was_running=1
+sandbox_vm_stop "$instance_name" ||
+	fail "couldn't stop Lima VM '$instance_name' -- nothing published; stop it with 'limactl stop --force $instance_name' and re-run"
+[ -z "$was_running" ] || say "stopped VM '$instance_name' so it can't change anything while this publishes -- it stays stopped; 'limactl start $instance_name' resumes it"
 
 "$BIN_DIR/pj-sbx-verify" "$task_name" ||
 	fail "refusing to publish from a sandbox that fails its integrity check (see above). Don't run git in this repo on the host until you've looked."
@@ -149,6 +170,22 @@ else
 fi
 [ -d "$worktree_path" ] || fail "no worktree for '$instance_name' at $worktree_path"
 cd "$worktree_path"
+
+# The gitdir pj-sbx-verify just checked `.git` against, named explicitly so
+# git never reads the worktree's `.git` file at all.
+GIT_DIR="$repo_gitdir/worktrees/$(basename "$worktree_path")"
+GIT_WORK_TREE="$worktree_path"
+export GIT_DIR GIT_WORK_TREE
+
+# run_teardown -- pj-sbx-teardown from the origin repo, which finds its repo
+# from the working directory, so without the worktree's GIT_DIR.
+run_teardown() {
+	(
+		unset GIT_DIR GIT_WORK_TREE
+		cd "$repo_root"
+		"$BIN_DIR/pj-sbx-teardown" "$task_name"
+	)
+}
 
 if [ -n "$(git status --porcelain)" ]; then
 	printf "%spj-sbx-publish:%s the worktree has uncommitted changes, which won't be published:\n" "$C_YELLOW" "$C_RESET" >&2
@@ -168,7 +205,7 @@ if ! stack_json="$(gh stack view --json </dev/null 2>/dev/null)"; then
 		exit 0
 	fi
 	if [ -n "$teardown" ] || ask "Tear down sandbox '$instance_name' now?"; then
-		cd "$repo_root" && "$BIN_DIR/pj-sbx-teardown" "$task_name"
+		run_teardown
 	fi
 	exit 0
 fi
@@ -235,8 +272,7 @@ gh stack submit
 # --- 5. teardown ---
 
 if [ -n "$teardown" ] || ask "Tear down sandbox '$instance_name' now?"; then
-	cd "$repo_root"
-	"$BIN_DIR/pj-sbx-teardown" "$task_name"
+	run_teardown
 else
 	echo "When you're done with the VM:  pj-sbx-teardown $task_name"
 fi

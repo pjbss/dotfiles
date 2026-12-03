@@ -122,21 +122,59 @@ _sandbox_gitdir_sha_stdin() {
 	fi
 }
 
+# _sandbox_gitdir_hex
+#
+# Hex-encodes stdin onto one line. Used for symlink targets and odd file names
+# in the manifest, so whitespace or a newline in either can't split or forge a
+# manifest line.
+_sandbox_gitdir_hex() {
+	od -An -v -tx1 | tr -d ' \n'
+}
+
+# Run by `find -exec sh -c` over every hooks/ entry that is neither a regular
+# file nor a directory: symlinks (recorded with their hex-encoded target, so a
+# new or retargeted link is a change) and anything stranger (fifos, sockets,
+# devices). $1 is the gitdir prefix to strip, the rest are the entries. A
+# separate script rather than a function because -exec can't call one.
+_sandbox_gitdir_entry_script='
+prefix=$1
+shift
+for entry do
+	if [ -L "$entry" ]; then
+		kind="symlink:$(printf "%s" "$(readlink "$entry")" | od -An -v -tx1 | tr -d " \n")"
+	else
+		kind=special
+	fi
+	rel=${entry#"$prefix"}
+	case $rel in
+		*"
+"*) rel="hooks/(name with a newline:$(printf "%s" "$rel" | od -An -v -tx1 | tr -d " \n"))" ;;
+	esac
+	printf "%s  %s\n" "$kind" "$rel"
+done'
+
 # sandbox_gitdir_manifest GITDIR
 #
 # Prints the manifest for GITDIR: one `<sha256>  <relative path>` line per
 # covered file, sorted by path so the output is stable across runs and
 # filesystems.
 #
-# Covered: `config`, every file under `hooks/`, and every per-worktree
-# `config.worktree` (a worktree-scoped config override is just as good a place
-# to hide a filter command as the main one). Both config kinds are hashed
-# through _sandbox_gitdir_config_sha, not byte-for-byte. A file's *absence* is recorded too
-# -- as an `absent` line -- so that deleting `config` registers as a change
-# rather than as a shorter, quietly-matching manifest.
+# Covered: `config`, every non-directory entry under `hooks/` at any depth,
+# and every per-worktree `config.worktree` (a worktree-scoped config override
+# is just as good a place to hide a filter command as the main one). Hooks are
+# named by their path relative to GITDIR, so a decoy `hooks/zz/pre-push` can't
+# stand in for a modified `hooks/pre-push`. A symlinked hook is recorded as
+# `symlink:<hex target>` rather than hashed through, so planting or
+# retargeting a link is a change even when its target lives somewhere the
+# guest can rewrite later; `hooks` itself being a symlink is recorded the same
+# way, and its target is still walked. Both config kinds are hashed through
+# _sandbox_gitdir_config_sha, not byte-for-byte. A file's *absence* is
+# recorded too -- as an `absent` line -- so that deleting `config` registers as
+# a change rather than as a shorter, quietly-matching manifest.
 sandbox_gitdir_manifest() {
 	gitdir="$1"
 	file_list="$(mktemp)"
+	hooks_list="$(mktemp)"
 
 	{
 		if [ -f "$gitdir/config" ]; then
@@ -149,19 +187,33 @@ sandbox_gitdir_manifest() {
 		# a find over a directory that doesn't exist yet (no `worktrees/` until
 		# the first `git worktree add`) exits non-zero, which would otherwise
 		# make this whole function report failure on a perfectly healthy repo.
+		#
+		# -H: follow `hooks` itself when it's a symlink (git does), but no
+		# link below it -- those are recorded as links.
+		if [ -L "$gitdir/hooks" ]; then
+			printf 'symlink:%s  hooks\n' "$(printf '%s' "$(readlink "$gitdir/hooks")" | _sandbox_gitdir_hex)" >> "$hooks_list"
+		fi
 		if [ -d "$gitdir/hooks" ]; then
-			{ find "$gitdir/hooks" -type f -print0 2>/dev/null || true; } > "$file_list"
+			{ find -H "$gitdir/hooks" -type f -print0 2>/dev/null || true; } > "$file_list"
 
-			# Split on $0, not $NF: the hashing tools print `<sha>  <path>`,
-			# and a gitdir under a directory with a space in its name (common
-			# enough on macOS) splits into more fields than expected. The text
-			# after the final "/" is the basename either way.
+			# The path is everything after the hashing tool's two-space
+			# separator, not $2 or $NF, since a gitdir or hook name can
+			# contain spaces. Stripping the gitdir prefix leaves it relative.
 			if [ -s "$file_list" ]; then
 				_sandbox_gitdir_sha_batch < "$file_list" |
-					awk '{ n = split($0, parts, "/"); print $1 "  hooks/" parts[n] }'
-			else
-				printf 'absent  hooks/\n'
+					SANDBOX_GITDIR_PREFIX="$gitdir/" awk '{
+						path = substr($0, index($0, "  ") + 2)
+						prefix = ENVIRON["SANDBOX_GITDIR_PREFIX"]
+						if (index(path, prefix) == 1)
+							path = substr(path, length(prefix) + 1)
+						print $1 "  " path
+					}' >> "$hooks_list"
 			fi
+
+			{ find -H "$gitdir/hooks" ! -type d ! -type f -exec sh -c "$_sandbox_gitdir_entry_script" sh "$gitdir/" {} + 2>/dev/null || true; } >> "$hooks_list"
+		fi
+		if [ -s "$hooks_list" ]; then
+			cat "$hooks_list"
 		else
 			printf 'absent  hooks/\n'
 		fi
@@ -177,7 +229,7 @@ sandbox_gitdir_manifest() {
 		done
 	} | sort -k2
 
-	rm -f "$file_list"
+	rm -f "$file_list" "$hooks_list"
 }
 
 # sandbox_gitdir_manifest_write GITDIR MANIFEST_PATH
@@ -186,12 +238,75 @@ sandbox_gitdir_manifest_write() {
 	sandbox_gitdir_manifest "$1" > "$2"
 }
 
-# sandbox_gitdir_verify GITDIR MANIFEST_PATH
+# sandbox_worktree_pointer_verify REPO_GITDIR WORKTREE_PATH
+#
+# Checks that WORKTREE_PATH's `.git` still leads to the repo's own gitdir.
+# /workspace is the worktree itself, so the guest can rewrite that `.git` file
+# to name a gitdir it built -- with its own config and hooks, none of which the
+# manifest covers -- and the next host-side git command in the worktree would
+# run them. So `.git` must be a regular file reading exactly
+# `gitdir: <REPO_GITDIR>/worktrees/<worktree basename>` (the physical path,
+# which is what `git worktree add` writes, and the name it gives a worktree by
+# default), that admin directory must be a real directory, and its `commondir`
+# must still read `../..`, since rewriting that redirects config and hooks
+# just the same.
+#
+# Prints one REDIRECTED line and returns 1 on the first problem; prints
+# nothing and returns 0 when the chain is intact.
+sandbox_worktree_pointer_verify() {
+	pointer_file="$2/.git"
+	pointer_gitdir="$(cd -P "$1" 2>/dev/null && pwd -P)" || {
+		echo "REDIRECTED: can't resolve the repo's git directory $1"
+		return 1
+	}
+	pointer_admin="$pointer_gitdir/worktrees/$(basename "$2")"
+	pointer_expected="gitdir: $pointer_admin"
+
+	if [ -L "$pointer_file" ] || [ ! -f "$pointer_file" ]; then
+		echo "REDIRECTED: $pointer_file is not a regular file"
+		return 1
+	fi
+	if [ "$(cat "$pointer_file")" != "$pointer_expected" ]; then
+		echo "REDIRECTED: $pointer_file no longer reads '$pointer_expected'"
+		return 1
+	fi
+	if [ -L "$pointer_admin" ] || [ ! -d "$pointer_admin" ] ||
+		[ -L "$pointer_admin/commondir" ] || [ ! -f "$pointer_admin/commondir" ] ||
+		[ "$(cat "$pointer_admin/commondir")" != "../.." ]; then
+		echo "REDIRECTED: $pointer_admin/commondir no longer reads '../..'"
+		return 1
+	fi
+}
+
+# sandbox_host_git_harden
+#
+# Exports GIT_CONFIG_COUNT/KEY/VALUE entries setting core.fsmonitor to false
+# and core.hooksPath to /dev/null, for every git command this process and its
+# children run -- gh's own git calls included, which a `git -c` wrapper can't
+# reach. Environment config outranks every config file, so nothing the guest
+# writes into a config can start an fsmonitor daemon or a hook on the host.
+# Appends to any entries already exported rather than replacing them.
+sandbox_host_git_harden() {
+	harden_n="${GIT_CONFIG_COUNT:-0}"
+	case "$harden_n" in
+		'' | *[!0-9]*) harden_n=0 ;;
+	esac
+	eval "GIT_CONFIG_KEY_$harden_n=core.fsmonitor GIT_CONFIG_VALUE_$harden_n="
+	eval "export GIT_CONFIG_KEY_$harden_n GIT_CONFIG_VALUE_$harden_n"
+	harden_n=$((harden_n + 1))
+	eval "GIT_CONFIG_KEY_$harden_n=core.hooksPath GIT_CONFIG_VALUE_$harden_n=/dev/null"
+	eval "export GIT_CONFIG_KEY_$harden_n GIT_CONFIG_VALUE_$harden_n"
+	GIT_CONFIG_COUNT=$((harden_n + 1))
+	export GIT_CONFIG_COUNT
+}
+
+# sandbox_gitdir_verify GITDIR MANIFEST_PATH [WORKTREE_PATH]
 #
 # Re-derives the manifest and compares it with the recorded one. Prints one
 # human-readable line per difference (added / removed / modified, named by
 # path) and returns non-zero if there were any; prints nothing and returns 0
-# when they match.
+# when they match. Given a WORKTREE_PATH that exists, also checks its `.git`
+# pointer (sandbox_worktree_pointer_verify).
 #
 # Returns non-zero with an explanation if the manifest file itself is missing,
 # rather than treating "nothing recorded" as "nothing changed" -- a sandbox
@@ -199,6 +314,7 @@ sandbox_gitdir_manifest_write() {
 sandbox_gitdir_verify() {
 	gitdir="$1"
 	manifest_path="$2"
+	verify_worktree="${3:-}"
 
 	if [ ! -f "$manifest_path" ]; then
 		echo "no integrity manifest recorded at $manifest_path -- cannot verify this sandbox"
@@ -210,10 +326,13 @@ sandbox_gitdir_verify() {
 
 	# One awk pass over both manifests, rather than comm plus a lookup per
 	# path. Reported by name ("hooks/post-commit appeared") rather than as a
-	# hash diff, because the path is the part a person acts on.
+	# hash diff, because the path is the part a person acts on. Keyed on
+	# everything after the two-space separator, not $2: a path with a space
+	# in it would otherwise collide with its prefix.
 	differences_text="$(awk '
-		NR == FNR { recorded[$2] = $1; next }
-		{ current[$2] = $1 }
+		{ sep = index($0, "  "); hash = substr($0, 1, sep - 1); path = substr($0, sep + 2) }
+		NR == FNR { recorded[path] = hash; next }
+		{ current[path] = hash }
 		END {
 			for (path in current)
 				if (!(path in recorded))
@@ -228,6 +347,12 @@ sandbox_gitdir_verify() {
 	' "$manifest_path" "$current" | sort)"
 
 	rm -f "$current"
+
+	if [ -n "$verify_worktree" ] && [ -d "$verify_worktree" ] &&
+		! pointer_text="$(sandbox_worktree_pointer_verify "$gitdir" "$verify_worktree")"; then
+		differences_text="${differences_text:+$differences_text
+}$pointer_text"
+	fi
 
 	if [ -n "$differences_text" ]; then
 		printf '%s\n' "$differences_text"

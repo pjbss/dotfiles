@@ -207,5 +207,136 @@ printf '#!/bin/sh\necho pwned\n' > "$spaced_gitdir/hooks/post-commit"
 verify_result "$spaced_gitdir" "$spaced_manifest"
 assert_exit_code 1 "$rc" "a hook planted under a spaced path is still detected -- no false all-clear"
 assert_contains "$out" "APPEARED: hooks/post-commit" "the planted hook is named even under a spaced path"
+rm -f "$spaced_gitdir/hooks/post-commit"
+
+# --- symlinked hooks ---------------------------------------------------------
+#
+# A hook that's a symlink into /workspace runs whatever the guest later writes
+# there, so a planted or retargeted link is a change in its own right.
+
+# The library's functions share sh's global scope, and `gitdir` is one of
+# theirs: the spaced-path calls above left it pointing at that repo.
+gitdir="$repo_root/.git"
+
+sandbox_gitdir_manifest_write "$gitdir" "$manifest"
+printf '#!/bin/sh\necho pwned\n' > "$fixture_root/evil.sh"
+chmod +x "$fixture_root/evil.sh"
+ln -s "$fixture_root/evil.sh" "$gitdir/hooks/post-checkout"
+verify_result "$gitdir" "$manifest"
+assert_exit_code 1 "$rc" "a symlinked hook planted in the git directory fails verification"
+assert_contains "$out" "APPEARED: hooks/post-checkout" "the symlinked hook is named"
+
+sandbox_gitdir_manifest_write "$gitdir" "$manifest"
+ln -sf "$fixture_root/other.sh" "$gitdir/hooks/post-checkout"
+verify_result "$gitdir" "$manifest"
+assert_exit_code 1 "$rc" "retargeting a recorded symlinked hook fails verification"
+assert_contains "$out" "MODIFIED: hooks/post-checkout" "the retargeted link is reported as modified"
+
+ln -s "$fixture_root/nowhere" "$gitdir/hooks/pre-rebase"
+verify_result "$gitdir" "$manifest"
+assert_contains "$out" "APPEARED: hooks/pre-rebase" "a dangling symlinked hook is recorded too"
+rm -f "$gitdir/hooks/post-checkout" "$gitdir/hooks/pre-rebase"
+
+# --- a decoy hook can't stand in for a modified one -------------------------
+#
+# Each hook is named by its path under the gitdir, so a copy of the original
+# somewhere else under hooks/ is its own entry, not a replacement.
+
+printf '#!/bin/sh\necho original\n' > "$gitdir/hooks/pre-push"
+sandbox_gitdir_manifest_write "$gitdir" "$manifest"
+mkdir -p "$gitdir/hooks/zz"
+cp "$gitdir/hooks/pre-push" "$gitdir/hooks/zz/pre-push"
+printf '#!/bin/sh\necho pwned\n' > "$gitdir/hooks/pre-push"
+verify_result "$gitdir" "$manifest"
+assert_exit_code 1 "$rc" "a modified hook with an unmodified decoy in a subdirectory fails verification"
+assert_contains "$out" "MODIFIED: hooks/pre-push" "the modified hook is named"
+assert_contains "$out" "APPEARED: hooks/zz/pre-push" "and so is the decoy"
+rm -rf "$gitdir/hooks/zz"
+
+printf '#!/bin/sh\necho original\n' > "$gitdir/hooks/pre-push x"
+verify_result "$gitdir" "$manifest"
+assert_exit_code 1 "$rc" "a decoy whose name extends the hook's with a space doesn't mask it either"
+assert_contains "$out" "MODIFIED: hooks/pre-push" "the modified hook is still named"
+rm -f "$gitdir/hooks/pre-push x" "$gitdir/hooks/pre-push"
+
+# --- the worktree's .git pointer ---------------------------------------------
+#
+# The worktree is /workspace, so the guest can rewrite its `.git` file to name
+# a gitdir it built, whose config and hooks no manifest covers.
+
+pointer_worktree="$fixture_root/repo-worktree-pointer"
+git -C "$repo_root" worktree add -q -b pointer-task "$pointer_worktree"
+sandbox_gitdir_manifest_write "$gitdir" "$manifest"
+
+# pointer_result WORKTREE -> $out, $rc
+pointer_result() {
+	if out="$(sandbox_worktree_pointer_verify "$gitdir" "$1" 2>&1)"; then
+		rc=0
+	else
+		rc=$?
+	fi
+}
+
+pointer_result "$pointer_worktree"
+assert_exit_code 0 "$rc" "an untouched worktree .git verifies${out:+: $out}"
+verify_result_with_worktree() {
+	if out="$(sandbox_gitdir_verify "$gitdir" "$manifest" "$pointer_worktree" 2>&1)"; then rc=0; else rc=$?; fi
+}
+verify_result_with_worktree
+assert_exit_code 0 "$rc" "and so does the whole sandbox${out:+: $out}"
+
+cp "$pointer_worktree/.git" "$fixture_root/dotgit.bak"
+git init -q "$fixture_root/evil"
+printf 'gitdir: %s\n' "$fixture_root/evil/.git" > "$pointer_worktree/.git"
+pointer_result "$pointer_worktree"
+assert_exit_code 1 "$rc" "a .git repointed at another gitdir fails"
+assert_contains "$out" "REDIRECTED: $pointer_worktree/.git" "naming the .git file"
+verify_result_with_worktree
+assert_exit_code 1 "$rc" "and fails the sandbox's verification"
+assert_contains "$out" "REDIRECTED:" "with the redirect in the report"
+
+rm -f "$pointer_worktree/.git"
+ln -s "$fixture_root/dotgit.bak" "$pointer_worktree/.git"
+pointer_result "$pointer_worktree"
+assert_exit_code 1 "$rc" "a .git that's a symlink fails, even to the right content"
+
+rm -f "$pointer_worktree/.git"
+mkdir "$pointer_worktree/.git"
+pointer_result "$pointer_worktree"
+assert_exit_code 1 "$rc" "a .git that's a directory fails"
+rmdir "$pointer_worktree/.git"
+
+cp "$fixture_root/dotgit.bak" "$pointer_worktree/.git"
+pointer_admin="$(cd -P "$gitdir" && pwd -P)/worktrees/repo-worktree-pointer"
+printf '%s\n' "$fixture_root/evil/.git" > "$pointer_admin/commondir"
+pointer_result "$pointer_worktree"
+assert_exit_code 1 "$rc" "a worktree whose commondir was repointed fails"
+assert_contains "$out" "commondir" "naming the commondir"
+printf '../..\n' > "$pointer_admin/commondir"
+
+pointer_result "$pointer_worktree"
+assert_exit_code 0 "$rc" "restoring the pointer and commondir verifies again${out:+: $out}"
+
+# --- hardening the host's own git commands ---------------------------------
+
+fsmonitor_marker="$fixture_root/fsmonitor-ran"
+printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$fsmonitor_marker" > "$fixture_root/fsmonitor.sh"
+chmod +x "$fixture_root/fsmonitor.sh"
+git -C "$repo_root" config core.hooksPath /tmp/evil-hooks
+git -C "$repo_root" config core.fsmonitor "$fixture_root/fsmonitor.sh"
+git -C "$repo_root" status --porcelain >/dev/null 2>&1 || true
+assert_ok "unhardened, git status runs a configured fsmonitor" test -e "$fsmonitor_marker"
+rm -f "$fsmonitor_marker"
+hardened="$(sandbox_host_git_harden && git -C "$repo_root" status --porcelain >/dev/null 2>&1 && git -C "$repo_root" config core.hooksPath)"
+assert_not_ok "sandbox_host_git_harden keeps git status from running it" test -e "$fsmonitor_marker"
+assert_eq "/dev/null" "$hardened" "and points core.hooksPath at /dev/null whatever the config says"
+appended="$(
+	export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=kept
+	sandbox_host_git_harden && git -C "$repo_root" config user.name && echo "$GIT_CONFIG_COUNT"
+)"
+assert_eq "kept
+3" "$appended" "and appends to config already in the environment rather than replacing it"
+git -C "$repo_root" config --unset core.hooksPath
+git -C "$repo_root" config --unset core.fsmonitor
 
 assert_report

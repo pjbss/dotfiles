@@ -1,23 +1,27 @@
 #!/bin/sh
 # pj-sbx-teardown
 #
-# Tears down a sandbox's Lima VM: stops and deletes the VM (issue 003) and
-# removes its VS Code Remote-SSH entry (issue 005). Deliberately leaves the
-# git worktree and branch untouched -- only the render artifact under
-# lima-configs/ is removed, so the task disappears from
-# `pj-sbx-list` (issue 006) while the worktree/branch persist for
+# Tears down a sandbox's Lima VM: stops and deletes the VM and removes its VS
+# Code Remote-SSH entry. Deliberately leaves the git worktree and branch
+# untouched -- only the render artifacts under lima-configs/ are removed, so
+# the task disappears from `pj-sbx-list` while the worktree/branch persist for
 # a future `pj-sbx-spawn` against the same task name.
 #
 # Usage: pj-sbx-teardown <task-name> [--force] [--help|-h]
 #
-# Before touching the VM, the spawning repo's real git directory is checked
-# against the integrity manifest pj-sbx-spawn recorded before the VM booted
-# (sandbox/lib/gitdir_guard.sh). That directory is mounted into the guest
-# read-write, so a file planted in its `hooks/` runs on the *host* on the next
-# host-side git command. A failed check aborts teardown and leaves everything
-# exactly as it was -- nothing is stranded, the same command works again once
-# you've looked -- so the evidence is still there to inspect. `--force` tears
-# down anyway, for when you've inspected it and want the VM gone.
+# The VM is stopped first, so the guest can no longer write anything. Then the
+# spawning repo's real git directory is checked against the integrity manifest
+# pj-sbx-spawn recorded before the VM booted (sandbox/lib/gitdir_guard.sh), and
+# the task worktree's `.git` against the gitdir it must point at. That
+# directory is mounted into the guest read-write, so a file planted in its
+# `hooks/` runs on the *host* on the next host-side git command. A failed check
+# aborts teardown with the VM stopped but not deleted, and the SSH entry and
+# render artifacts in place -- the same command works again once you've
+# looked, and the evidence is still there to inspect. `--force` tears down
+# anyway, for when you've inspected it and want the VM gone.
+#
+# A VM that's already stopped (the usual state after a host reboot) or already
+# deleted is fine: the SSH entry and render artifacts are cleaned up either way.
 
 set -eu
 
@@ -40,6 +44,9 @@ done
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 . "$DOTFILES_HOME/sandbox/lib/ssh_config.sh"
 . "$DOTFILES_HOME/sandbox/lib/gitdir_guard.sh"
+. "$DOTFILES_HOME/sandbox/lib/vm.sh"
+
+sandbox_host_git_harden
 
 task_name=""
 force=""
@@ -87,13 +94,25 @@ if [ ! -e "$vm_config" ]; then
 	exit 1
 fi
 
-# Checked before anything is stopped or deleted, so a sandbox that wrote
-# somewhere it shouldn't have is still fully intact to inspect. Aborting here
-# strands nothing: the VM, the SSH entry and the render artifact are all
-# exactly as they were, and re-running works once you're satisfied.
-gitdir_manifest="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
+# Stopped before the integrity check, so nothing can change between the check
+# and the deletion that follows it.
+if ! sandbox_vm_stop "$instance_name"; then
+	echo "pj-sbx-teardown: couldn't stop Lima VM '$instance_name' -- nothing torn down; stop it with 'limactl stop --force $instance_name' and re-run" >&2
+	exit 1
+fi
 
-if differences="$(sandbox_gitdir_verify "$repo_gitdir" "$gitdir_manifest")"; then
+# A failed check aborts here and strands nothing: the VM (stopped, not
+# deleted), the SSH entry and the render artifacts are all exactly as they
+# were, and re-running works once you're satisfied.
+gitdir_manifest="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
+worktree_record="$sandbox_root/lima-configs/$instance_name.worktree"
+if [ -f "$worktree_record" ]; then
+	worktree_path="$(cat "$worktree_record")"
+else
+	worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
+fi
+
+if differences="$(sandbox_gitdir_verify "$repo_gitdir" "$gitdir_manifest" "$worktree_path")"; then
 	echo "pj-sbx-teardown: git directory integrity check passed"
 elif [ -n "$force" ]; then
 	echo "pj-sbx-teardown: git directory integrity check FAILED -- continuing anyway (--force):" >&2
@@ -105,8 +124,11 @@ else
 		printf '%s\n\n' "$differences"
 		printf 'Nothing a sandbox does legitimately writes these files. A file under\n'
 		printf 'hooks/ runs on this host on the next host-side git command, and config\n'
-		printf 'can do the same via core.hooksPath, filter.*.clean, or an ext:: remote.\n\n'
-		printf 'Nothing has been torn down -- inspect, then re-run with --force:\n'
+		printf 'can do the same via core.hooksPath, filter.*.clean, or an ext:: remote.\n'
+		printf 'A REDIRECTED worktree .git sends git in that worktree to a gitdir the\n'
+		printf 'sandbox chose.\n\n'
+		printf 'The VM is stopped but nothing has been deleted -- inspect, then re-run\n'
+		printf 'with --force:\n'
 		printf '  ls -la %s/hooks\n' "$repo_gitdir"
 		printf '  git -C %s config --list --show-origin\n' "$repo_root"
 		printf '  pj-sbx-teardown %s --force\n\n' "$task_name"
@@ -115,19 +137,17 @@ else
 fi
 
 # `limactl list <name>` exits non-zero when Lima has no record of the
-# instance at all -- distinct from a real Stopped VM, which it reports
-# with exit 0. Guarding on this rather than unconditionally running
-# stop/delete matters: an already-gone VM (deleted out-of-band, or left
-# behind by a prior teardown that got this far and no further -- see
-# below) makes `limactl stop`/`delete` fail outright, which under this
-# script's `set -eu` aborted before ever reaching the ssh-entry cleanup or
-# `rm -f "$vm_config"` below, permanently stranding the render artifact
-# with no way to finish tearing it down (confirmed directly against a real
-# sandbox stuck in exactly this state).
+# instance at all (deleted out of band, or by an earlier teardown that got
+# this far). `limactl delete --force` removes a stopped instance as readily as
+# a running one. A failed delete is reported, but the SSH entry and render
+# artifacts below are still removed; the exit status says it failed.
+delete_failed=""
 if limactl list "$instance_name" >/dev/null 2>&1; then
-	echo "pj-sbx-teardown: stopping and deleting Lima VM '$instance_name'..."
-	limactl stop "$instance_name"
-	limactl delete "$instance_name"
+	echo "pj-sbx-teardown: deleting Lima VM '$instance_name'..."
+	if ! limactl delete --force "$instance_name"; then
+		echo "pj-sbx-teardown: 'limactl delete --force $instance_name' failed -- delete it by hand" >&2
+		delete_failed=1
+	fi
 else
 	echo "pj-sbx-teardown: no Lima VM named '$instance_name' found -- already gone, skipping VM teardown"
 fi
@@ -135,6 +155,10 @@ fi
 ssh_include_file="${SANDBOX_SSH_INCLUDE_FILE:-$HOME/.ssh/pj-sandbox-config}"
 sandbox_ssh_remove_entry "$ssh_include_file" "$instance_name"
 
-rm -f "$vm_config" "$gitdir_manifest" "$sandbox_root/lima-configs/$instance_name.worktree"
+rm -f "$vm_config" "$gitdir_manifest" "$worktree_record"
 
+if [ -n "$delete_failed" ]; then
+	echo "pj-sbx-teardown: sandbox '$instance_name' cleaned up, but its Lima VM is still there -- worktree and branch left untouched" >&2
+	exit 1
+fi
 echo "pj-sbx-teardown: sandbox '$instance_name' torn down -- worktree and branch left untouched"

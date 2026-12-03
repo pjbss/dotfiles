@@ -174,6 +174,102 @@ assert_exit_code 0 "$rc" "an unstacked task with --yes is pushed${out:+: $out}"
 assert_ok "the branch is on origin" test -n "$(git -C "$repo" ls-remote origin refs/heads/task)"
 assert_ok "--yes alone doesn't tear down" test -e "$sandbox_root/repo/lima-configs/task.yaml"
 
+# --- the VM is stopped before the check, and the check before any push ---
+#
+# The stateful limactl stub (sandbox/test/stubs/limactl) logs into the same
+# file as the gh stub, so the one log shows the order things happened in.
+
+lima_state="$fixture_root/lima-state"
+
+# run_publish_vm ARGS... -- run_publish with a VM in $lima_state.
+run_publish_vm() {
+	if out="$(cd "$repo" && PATH="$STUBS:$SANDBOX_DIR/test/stubs:$PATH" \
+		LIMA_STUB_STATE="$lima_state" LIMA_STUB_LOG="$repo/.git/stub-gh.log" \
+		SANDBOX_WORKTREE_ROOT="$sandbox_root" \
+		SANDBOX_SSH_INCLUDE_FILE="$fixture_root/ssh-include" \
+		NO_COLOR=1 "$PUBLISH" "$@" </dev/null 2>&1)"; then
+		rc=0
+	else
+		rc=$?
+	fi
+}
+
+# log_line PATTERN -- the first line number in the shared log matching PATTERN.
+log_line() { grep -n -- "$1" "$repo/.git/stub-gh.log" | head -1 | cut -d: -f1; }
+
+make_task ordering
+build_stack
+: > "$repo/.git/stub-gh.log"
+echo Running > "$lima_state"
+run_publish_vm task --yes
+assert_exit_code 0 "$rc" "publishing from a running sandbox succeeds${out:+: $out}"
+log="$(gh_log)"
+assert_contains "$log" "limactl stop task" "the VM is stopped"
+assert_ok "before the first gh command" test "$(log_line 'limactl stop')" -lt "$(log_line '^stack ')"
+assert_ok "and so before the submit" test "$(log_line 'limactl stop')" -lt "$(log_line 'stack submit')"
+assert_eq "Stopped" "$(cat "$lima_state")" "it's left stopped"
+assert_contains "$out" "stays stopped" "and the output says so"
+
+# The guest writes a hook in the moment before it stops: checking before the
+# stop would miss it.
+make_task stop-then-verify
+build_stack
+: > "$repo/.git/stub-gh.log"
+echo Running > "$lima_state"
+LIMA_STUB_ON_STOP="printf '#!/bin/sh\necho pwned\n' > '$repo/.git/hooks/post-checkout'" run_publish_vm task --yes
+assert_exit_code 1 "$rc" "a hook written as the VM stops is caught: the check runs after the stop"
+assert_contains "$out" "APPEARED: hooks/post-checkout" "naming the hook"
+assert_not_contains "$(gh_log)" "stack " "and no gh command ran"
+
+# A VM that's already stopped is fine.
+make_task already-stopped
+build_stack
+echo Stopped > "$lima_state"
+run_publish_vm task --yes
+assert_exit_code 0 "$rc" "publishing with the VM already stopped succeeds${out:+: $out}"
+assert_not_contains "$out" "expected status" "without tripping over limactl stop's error"
+
+# --- the worktree's .git repointed at a gitdir the sandbox built ---
+
+payload_marker="$fixture_root/payload-ran"
+printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$payload_marker" > "$fixture_root/payload.sh"
+chmod +x "$fixture_root/payload.sh"
+
+make_task redirected 1
+git init -q "$fixture_root/evil"
+git -C "$fixture_root/evil" config core.fsmonitor "$fixture_root/payload.sh"
+cp "$worktree/.git" "$fixture_root/dotgit.bak"
+printf 'gitdir: %s\n' "$fixture_root/evil/.git" > "$worktree/.git"
+git -C "$worktree" status --porcelain >/dev/null 2>&1 || true
+assert_ok "precondition: git status in the repointed worktree runs the planted fsmonitor" test -e "$payload_marker"
+rm -f "$payload_marker"
+: > "$repo/.git/stub-gh.log"
+run_publish task --yes
+assert_exit_code 1 "$rc" "a sandbox whose worktree .git was repointed is refused"
+assert_contains "$out" "REDIRECTED: $worktree/.git" "naming the redirected .git"
+assert_not_ok "and the planted fsmonitor never ran" test -e "$payload_marker"
+assert_eq "" "$(gh_log)" "nor did any gh command"
+assert_eq "" "$(git -C "$repo" ls-remote origin refs/heads/task)" "and nothing was pushed"
+
+# --- host-side git runs no fsmonitor and no hooks, even ones recorded at spawn ---
+#
+# A config or hook that was already there at spawn passes verification, so
+# hardening has to hold on its own. The push runs no pre-push hook either:
+# hooks can run files the sandbox wrote.
+
+make_task hardened 1
+git -C "$repo" config core.fsmonitor "$fixture_root/payload.sh"
+printf '#!/bin/sh\ntouch "%s"\n' "$fixture_root/pre-push-ran" > "$repo/.git/hooks/pre-push"
+chmod +x "$repo/.git/hooks/pre-push"
+sandbox_gitdir_manifest_write "$repo/.git" "$sandbox_root/repo/lima-configs/task.gitdir-manifest"
+rm -f "$payload_marker"
+run_publish task --yes
+assert_exit_code 0 "$rc" "an unstacked task is pushed${out:+: $out}"
+assert_ok "the branch is on origin" test -n "$(git -C "$repo" ls-remote origin refs/heads/task)"
+assert_not_ok "with no fsmonitor run from the repo's config" test -e "$payload_marker"
+assert_not_ok "and no pre-push hook run" test -e "$fixture_root/pre-push-ran"
+git -C "$repo" config --unset core.fsmonitor
+
 # --- usage ---
 
 run_publish
