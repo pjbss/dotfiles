@@ -68,14 +68,10 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/color.sh"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
-	esac
-done
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
 
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 . "$DOTFILES_HOME/sandbox/lib/worktree.sh"
@@ -85,11 +81,6 @@ done
 . "$DOTFILES_HOME/agents/lib/stack.sh"
 
 sandbox_host_git_harden
-
-fail() {
-	printf "%spj-sbx-publish:%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
-	exit 1
-}
 
 say() {
 	printf "%spj-sbx-publish:%s %s\n" "$C_CYAN" "$C_RESET" "$1"
@@ -102,15 +93,15 @@ teardown=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--trunk)
-			[ $# -ge 2 ] && [ -n "$2" ] || fail "--trunk needs a branch name"
+			[ $# -ge 2 ] && [ -n "$2" ] || sandbox_fail "--trunk needs a branch name"
 			trunk="$2"
 			shift 2
 			;;
 		--yes) assume_yes=1; shift ;;
 		--teardown) teardown=1; shift ;;
-		-*) fail "unknown option '$1' -- see 'pj-sbx-publish --help'" ;;
+		-*) sandbox_fail "unknown option '$1' -- see 'pj-sbx-publish --help'" ;;
 		*)
-			[ -z "$task_name" ] || fail "one task name only (got '$task_name' and '$1')"
+			[ -z "$task_name" ] || sandbox_fail "one task name only (got '$task_name' and '$1')"
 			task_name="$1"
 			shift
 			;;
@@ -122,7 +113,7 @@ done
 	exit 1
 }
 
-git rev-parse --show-toplevel >/dev/null 2>&1 || fail "must be run from inside a git repository"
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 
 # ask QUESTION -- asks when stdin is a terminal, and is a no when nobody is
 # there to answer.
@@ -154,21 +145,16 @@ sandbox_root="$(sandbox_root_for "$repo_name")"
 was_running=""
 [ "$(sandbox_vm_status "$instance_name")" = Running ] && was_running=1
 sandbox_vm_stop "$instance_name" ||
-	fail "couldn't stop Lima VM '$instance_name' -- nothing published; stop it with 'limactl stop --force $instance_name' and re-run"
+	sandbox_fail "couldn't stop Lima VM '$instance_name' -- nothing published; stop it with 'limactl stop --force $instance_name' and re-run"
 [ -z "$was_running" ] || say "stopped VM '$instance_name' so it can't change anything while this publishes -- it stays stopped; 'limactl start $instance_name' resumes it"
 
 "$BIN_DIR/pj-sbx-verify" "$task_name" ||
-	fail "refusing to publish from a sandbox that fails its integrity check (see above). Don't run git in this repo on the host until you've looked."
+	sandbox_fail "refusing to publish from a sandbox that fails its integrity check (see above). Don't run git in this repo on the host until you've looked."
 
 # --- 2. the stack, read in the task's worktree ---
 
-worktree_record="$sandbox_root/lima-configs/$instance_name.worktree"
-if [ -f "$worktree_record" ]; then
-	worktree_path="$(cat "$worktree_record")"
-else
-	worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
-fi
-[ -d "$worktree_path" ] || fail "no worktree for '$instance_name' at $worktree_path"
+worktree_path="$(sandbox_task_worktree "$sandbox_root" "$repo_gitdir" "$instance_name")"
+[ -d "$worktree_path" ] || sandbox_fail "no worktree for '$instance_name' at $worktree_path"
 cd "$worktree_path"
 
 # The gitdir pj-sbx-verify just checked `.git` against, named explicitly so
@@ -192,10 +178,10 @@ if [ -n "$(git status --porcelain)" ]; then
 	git status --short | sed 's/^/    /' >&2
 fi
 
-command -v gh >/dev/null 2>&1 || fail "gh isn't installed"
+command -v gh >/dev/null 2>&1 || sandbox_fail "gh isn't installed"
 
 if ! stack_json="$(gh stack view --json </dev/null 2>/dev/null)"; then
-	branch="$(git symbolic-ref --quiet --short HEAD)" || fail "HEAD is detached in $worktree_path -- nothing to publish"
+	branch="$(git symbolic-ref --quiet --short HEAD)" || sandbox_fail "HEAD is detached in $worktree_path -- nothing to publish"
 	say "no gh stack for the branch checked out in $worktree_path -- an unstacked task, on $branch"
 	git log --oneline -n 10 | sed 's/^/    /'
 	if confirm "Push $branch to origin?"; then
@@ -210,9 +196,9 @@ if ! stack_json="$(gh stack view --json </dev/null 2>/dev/null)"; then
 	exit 0
 fi
 
-layers="$(printf '%s' "$stack_json" | pj_stack_layers)" || fail "couldn't parse 'gh stack view --json'"
-stack_trunk="$(printf '%s' "$stack_json" | pj_stack_trunk)" || fail "couldn't parse 'gh stack view --json'"
-[ -n "$layers" ] || fail "the stack has no layers to publish"
+layers="$(printf '%s' "$stack_json" | pj_stack_layers)" || sandbox_fail "couldn't parse 'gh stack view --json'"
+stack_trunk="$(printf '%s' "$stack_json" | pj_stack_trunk)" || sandbox_fail "couldn't parse 'gh stack view --json'"
+[ -n "$layers" ] || sandbox_fail "the stack has no layers to publish"
 top_layer="$(printf '%s\n' "$layers" | tail -n 1)"
 
 # --- 3. the trunk to publish against ---
@@ -238,7 +224,7 @@ fi
 
 if [ "$stack_trunk" != "$trunk" ]; then
 	git show-ref --verify --quiet "refs/heads/$trunk" ||
-		fail "the trunk to publish against, '$trunk' (from $trunk_source), isn't a local branch -- fetch it, or pass --trunk"
+		sandbox_fail "the trunk to publish against, '$trunk' (from $trunk_source), isn't a local branch -- fetch it, or pass --trunk"
 	say "the stack is built on $stack_trunk, not $trunk (from $trunk_source) -- re-pointing it at $trunk"
 	ahead="$(git rev-list --count "$trunk..$stack_trunk")"
 	if [ "$ahead" -gt 0 ]; then
@@ -247,10 +233,10 @@ if [ "$stack_trunk" != "$trunk" ]; then
 	fi
 	git checkout -q "$top_layer"
 	gh stack unstack --local </dev/null >/dev/null ||
-		fail "'gh stack unstack --local' failed -- the stack is unchanged"
+		sandbox_fail "'gh stack unstack --local' failed -- the stack is unchanged"
 	# shellcheck disable=SC2086 # $layers is one branch per line: splitting intended.
 	gh stack init --base "$trunk" $layers </dev/null >/dev/null ||
-		fail "'gh stack init --base $trunk' failed after the old record was dropped -- recreate it with: gh stack init --base $trunk $(printf '%s ' $layers)"
+		sandbox_fail "'gh stack init --base $trunk' failed after the old record was dropped -- recreate it with: gh stack init --base $trunk $(printf '%s ' $layers)"
 fi
 
 # --- 4. submit ---

@@ -1,31 +1,15 @@
 #!/bin/bash
 # pj_sbx_spawn_test.sh
 #
-# Plain-shell tests for bin/pj-sbx-spawn. The last block stubs `limactl` so
-# spawn gets as far as creating its branch + worktree, to cover where a new
-# task branch starts (`--from`, the default branch, the HEAD fallback) and
-# where the template name comes from (`--template`, `.pj/sandbox-template`).
-# Everything above it predates that and covers the `--base <name>` validation
-# (issue 003), `--base list` (issue 004), `--ports <list>` validation
-# (issue 005), `--help`/`-h` (issue 007, amended by issue 014 for
-# `--post-create`'s doc line): missing/unrecognized `--base`
-# or a non-numeric `--ports` value must all fail fast, before any git
-# branch/worktree/VM gets created, and `--base list` must enumerate
-# sandbox/templates/ live rather than a hardcoded name set. Actually
-# allocating/forwarding ports
-# (sandbox_allocate_ports) is covered at the unit level in task_test.sh --
-# a successful `--ports` spawn needs a real `limactl start`, which the
-# PRD's Testing Decisions deliberately leave untested by automation here
-# too. Runs the real script as a subprocess against a real,
-# throwaway git repo under a tmpdir -- same real-git-repo approach as
-# worktree_test.sh -- rather than exercising the rest of the spawn flow
-# (worktree creation, `limactl start`, SSH bootstrap), which the PRD's
-# Testing Decisions deliberately leave untested by automation (no real
-# Lima VM boots in CI). Spawn is pointed at fixture template directories
-# through DOTFILES_SANDBOX_TEMPLATES_DIR and
-# DOTFILES_SANDBOX_LOCAL_TEMPLATES_DIR -- the checked-in one a copy of the
-# real sandbox/templates/ -- so the template-discovery cases can add and
-# remove entries without ever writing into this repo's tree.
+# Plain-shell tests for bin/pj-sbx-spawn, run as a subprocess against
+# throwaway git repos. The first half covers argument validation (template,
+# --ports, --help), which must all fail fast before any branch/worktree/VM is
+# created. The second half stubs `limactl` so spawn gets as far as creating its
+# branch + worktree (start point, template defaults), and then all the way
+# through with `ssh` and `gh` stubbed too (credentials). No real
+# VM boots. Templates come from fixture directories via
+# DOTFILES_SANDBOX_TEMPLATES_DIR and DOTFILES_SANDBOX_LOCAL_TEMPLATES_DIR, so
+# template discovery can be exercised without writing into this repo.
 
 set -euo pipefail
 
@@ -94,63 +78,63 @@ esac
 
 for expected_name in $(ls -1 "$DOTFILES_HOME/sandbox/templates"); do
 	case "$spawn_output" in
-	*"$expected_name"*) echo "PASS: pj-sbx-spawn's missing-task-name usage lists --base name '$expected_name'" ;;
-	*) echo "FAIL: pj-sbx-spawn's missing-task-name usage lists --base name '$expected_name' (got: $spawn_output)"; failures=$((failures + 1)) ;;
+	*"$expected_name"*) echo "PASS: pj-sbx-spawn's missing-task-name usage lists --template name '$expected_name'" ;;
+	*) echo "FAIL: pj-sbx-spawn's missing-task-name usage lists --template name '$expected_name' (got: $spawn_output)"; failures=$((failures + 1)) ;;
 	esac
 done
 
 assert_no_worktree_created "pj-sbx-spawn creates no worktree when the task name is omitted"
 
-# --- --base omitted entirely ---
+# --- --template omitted entirely ---
 
-run_spawn missing-base-task
+run_spawn missing-template-task
 
 if [ "$spawn_rc" -ne 0 ]; then
-	echo "PASS: pj-sbx-spawn exits non-zero when --base is omitted"
+	echo "PASS: pj-sbx-spawn exits non-zero when --template is omitted"
 else
-	echo "FAIL: pj-sbx-spawn exits non-zero when --base is omitted"
+	echo "FAIL: pj-sbx-spawn exits non-zero when --template is omitted"
 	failures=$((failures + 1))
 fi
 
 assert_contains "$spawn_output" "--template <name> is required" "pj-sbx-spawn's missing-template error names --template"
 assert_contains "$spawn_output" ".pj/sandbox-template" "pj-sbx-spawn's missing-template error mentions the per-repo .pj/sandbox-template file"
 
-assert_no_worktree_created "pj-sbx-spawn creates no worktree when --base is omitted"
+assert_no_worktree_created "pj-sbx-spawn creates no worktree when --template is omitted"
 
-# --- --base given an unrecognized value ---
+# --- --template given an unrecognized value ---
 
-run_spawn bogus-base-task --base bogus-name
+run_spawn bogus-template-task --template bogus-name
 
 if [ "$spawn_rc" -ne 0 ]; then
-	echo "PASS: pj-sbx-spawn exits non-zero for an unrecognized --base value"
+	echo "PASS: pj-sbx-spawn exits non-zero for an unrecognized --template value"
 else
-	echo "FAIL: pj-sbx-spawn exits non-zero for an unrecognized --base value"
+	echo "FAIL: pj-sbx-spawn exits non-zero for an unrecognized --template value"
 	failures=$((failures + 1))
 fi
 
 case "$spawn_output" in
-*bogus-name*python3.12*|*bogus-name*"none"*) echo "PASS: pj-sbx-spawn's unrecognized-'--base' error lists the valid names" ;;
-*) echo "FAIL: pj-sbx-spawn's unrecognized-'--base' error lists the valid names (got: $spawn_output)"; failures=$((failures + 1)) ;;
+*bogus-name*python3.12*|*bogus-name*"none"*) echo "PASS: pj-sbx-spawn's unrecognized-'--template' error lists the valid names" ;;
+*) echo "FAIL: pj-sbx-spawn's unrecognized-'--template' error lists the valid names (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
-assert_no_worktree_created "pj-sbx-spawn creates no worktree for an unrecognized --base value"
+assert_no_worktree_created "pj-sbx-spawn creates no worktree for an unrecognized --template value"
 
-# --- --base given a comma-separated/multi-value name ---
+# --- --template given a comma-separated/multi-value name ---
 
-run_spawn multi-base-task --base python3.12,node20
+run_spawn multi-template-task --template python3.12,node20
 
 if [ "$spawn_rc" -ne 0 ]; then
-	echo "PASS: pj-sbx-spawn rejects a comma-separated/multi-value --base"
+	echo "PASS: pj-sbx-spawn rejects a comma-separated/multi-value --template"
 else
-	echo "FAIL: pj-sbx-spawn rejects a comma-separated/multi-value --base"
+	echo "FAIL: pj-sbx-spawn rejects a comma-separated/multi-value --template"
 	failures=$((failures + 1))
 fi
 
-assert_no_worktree_created "pj-sbx-spawn creates no worktree for a comma-separated/multi-value --base"
+assert_no_worktree_created "pj-sbx-spawn creates no worktree for a comma-separated/multi-value --template"
 
-# --- --ports given a non-numeric value (issue 005) ---
+# --- --ports given a non-numeric value ---
 
-run_spawn bad-ports-task --base none --ports 8000,not-a-port
+run_spawn bad-ports-task --template none --ports 8000,not-a-port
 
 if [ "$spawn_rc" -ne 0 ]; then
 	echo "PASS: pj-sbx-spawn exits non-zero for a non-numeric --ports value"
@@ -166,44 +150,42 @@ esac
 
 assert_no_worktree_created "pj-sbx-spawn creates no worktree for a non-numeric --ports value"
 
-# --- --base list (issue 004) ---
+# --- --template list ---
 
-run_spawn --base list
+run_spawn --template list
 
 if [ "$spawn_rc" -eq 0 ]; then
-	echo "PASS: pj-sbx-spawn --base list exits 0"
+	echo "PASS: pj-sbx-spawn --template list exits 0"
 else
-	echo "FAIL: pj-sbx-spawn --base list exits 0 (got exit $spawn_rc, output: $spawn_output)"
+	echo "FAIL: pj-sbx-spawn --template list exits 0 (got exit $spawn_rc, output: $spawn_output)"
 	failures=$((failures + 1))
 fi
 
 for expected_name in python3.12 python3.14 none; do
 	case "$spawn_output" in
-	*"$expected_name"*) echo "PASS: pj-sbx-spawn --base list includes '$expected_name'" ;;
-	*) echo "FAIL: pj-sbx-spawn --base list includes '$expected_name' (got: $spawn_output)"; failures=$((failures + 1)) ;;
+	*"$expected_name"*) echo "PASS: pj-sbx-spawn --template list includes '$expected_name'" ;;
+	*) echo "FAIL: pj-sbx-spawn --template list includes '$expected_name' (got: $spawn_output)"; failures=$((failures + 1)) ;;
 	esac
 done
 
-assert_no_worktree_created "pj-sbx-spawn --base list creates no worktree"
+assert_no_worktree_created "pj-sbx-spawn --template list creates no worktree"
 
-# --base list needs no task name at all -- run_spawn above already covered
-# that (its only argument is --base list), but confirm explicitly that
-# omitting a task name doesn't fall into the "usage: ..." error path.
+# --template list needs no task name: no usage error.
 case "$spawn_output" in
-*usage:*) echo "FAIL: pj-sbx-spawn --base list does not require a task-name argument (got: $spawn_output)"; failures=$((failures + 1)) ;;
-*) echo "PASS: pj-sbx-spawn --base list does not require a task-name argument" ;;
+*Usage:*) echo "FAIL: pj-sbx-spawn --template list does not require a task-name argument (got: $spawn_output)"; failures=$((failures + 1)) ;;
+*) echo "PASS: pj-sbx-spawn --template list does not require a task-name argument" ;;
 esac
 
-# --- --base list picks up a new template file with no code change ---
+# --- --template list picks up a new template file with no code change ---
 
 fixture_template_name="__pj_sbx_spawn_test_fixture_template__"
 touch "$fixture_templates_dir/$fixture_template_name"
 
-run_spawn --base list
+run_spawn --template list
 
 case "$spawn_output" in
-*"$fixture_template_name"*) echo "PASS: pj-sbx-spawn --base list picks up a newly-added sandbox/templates/ file with no code change" ;;
-*) echo "FAIL: pj-sbx-spawn --base list picks up a newly-added sandbox/templates/ file with no code change (got: $spawn_output)"; failures=$((failures + 1)) ;;
+*"$fixture_template_name"*) echo "PASS: pj-sbx-spawn --template list picks up a newly-added sandbox/templates/ file with no code change" ;;
+*) echo "FAIL: pj-sbx-spawn --template list picks up a newly-added sandbox/templates/ file with no code change (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
 # --- --help also picks up a new template file with no code change ---
@@ -217,7 +199,7 @@ esac
 
 rm -f "$fixture_templates_dir/$fixture_template_name"
 
-# --- local templates merge into --base list/--help, tagged (issue 009) ---
+# --- local templates merge into --template list/--help, tagged ---
 
 fixture_local_only_name="__pj_sbx_spawn_test_fixture_local_only__"
 fixture_collision_name="__pj_sbx_spawn_test_fixture_collision__"
@@ -227,16 +209,16 @@ touch "$fixture_local_templates_dir/$fixture_local_only_name"
 touch "$fixture_templates_dir/$fixture_collision_name"
 touch "$fixture_local_templates_dir/$fixture_collision_name"
 
-run_spawn --base list
+run_spawn --template list
 
 case "$spawn_output" in
-*"$fixture_local_only_name (local)"*) echo "PASS: pj-sbx-spawn --base list tags a local-only template name '(local)'" ;;
-*) echo "FAIL: pj-sbx-spawn --base list tags a local-only template name '(local)' (got: $spawn_output)"; failures=$((failures + 1)) ;;
+*"$fixture_local_only_name (local)"*) echo "PASS: pj-sbx-spawn --template list tags a local-only template name '(local)'" ;;
+*) echo "FAIL: pj-sbx-spawn --template list tags a local-only template name '(local)' (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
 case "$spawn_output" in
-*"$fixture_collision_name (local)"*) echo "PASS: pj-sbx-spawn --base list tags a name present in both dirs '(local)' (local wins)" ;;
-*) echo "FAIL: pj-sbx-spawn --base list tags a name present in both dirs '(local)' (local wins) (got: $spawn_output)"; failures=$((failures + 1)) ;;
+*"$fixture_collision_name (local)"*) echo "PASS: pj-sbx-spawn --template list tags a name present in both dirs '(local)' (local wins)" ;;
+*) echo "FAIL: pj-sbx-spawn --template list tags a name present in both dirs '(local)' (local wins) (got: $spawn_output)"; failures=$((failures + 1)) ;;
 esac
 
 run_spawn --help
@@ -249,14 +231,14 @@ esac
 rm -rf "$fixture_local_templates_dir"
 rm -f "$fixture_templates_dir/$fixture_collision_name"
 
-# --- a nonexistent local templates directory doesn't break --base list/--help ---
+# --- a nonexistent local templates directory doesn't break --template list/--help ---
 
-run_spawn --base list
+run_spawn --template list
 
 if [ "$spawn_rc" -eq 0 ]; then
-	echo "PASS: pj-sbx-spawn --base list exits 0 when local/sandbox/templates/ doesn't exist"
+	echo "PASS: pj-sbx-spawn --template list exits 0 when local/sandbox/templates/ doesn't exist"
 else
-	echo "FAIL: pj-sbx-spawn --base list exits 0 when local/sandbox/templates/ doesn't exist (got exit $spawn_rc, output: $spawn_output)"
+	echo "FAIL: pj-sbx-spawn --template list exits 0 when local/sandbox/templates/ doesn't exist (got exit $spawn_rc, output: $spawn_output)"
 	failures=$((failures + 1))
 fi
 
@@ -269,7 +251,7 @@ else
 	failures=$((failures + 1))
 fi
 
-# --- --help / -h (issue 007) ---
+# --- --help / -h ---
 
 for help_flag in --help -h; do
 	run_spawn "$help_flag"
@@ -298,8 +280,8 @@ for help_flag in --help -h; do
 
 	for expected_name in $(ls -1 "$DOTFILES_HOME/sandbox/templates"); do
 		case "$spawn_output" in
-		*"$expected_name"*) echo "PASS: pj-sbx-spawn $help_flag lists --base name '$expected_name'" ;;
-		*) echo "FAIL: pj-sbx-spawn $help_flag lists --base name '$expected_name' (got: $spawn_output)"; failures=$((failures + 1)) ;;
+		*"$expected_name"*) echo "PASS: pj-sbx-spawn $help_flag lists --template name '$expected_name'" ;;
+		*) echo "FAIL: pj-sbx-spawn $help_flag lists --template name '$expected_name' (got: $spawn_output)"; failures=$((failures + 1)) ;;
 		esac
 	done
 
@@ -307,7 +289,7 @@ for help_flag in --help -h; do
 done
 
 # --help must win no matter where it appears among other flags/arguments.
-run_spawn --help --base python3.12
+run_spawn --help --template python3.12
 if [ "$spawn_rc" -eq 0 ]; then
 	echo "PASS: pj-sbx-spawn --help (first, with other flags present) exits 0"
 else
@@ -316,25 +298,26 @@ else
 fi
 assert_no_worktree_created "pj-sbx-spawn --help (first, with other flags present) creates no worktree"
 
-run_spawn some-task --base python3.12 --help
+run_spawn some-task --template python3.12 --help
 if [ "$spawn_rc" -eq 0 ]; then
-	echo "PASS: pj-sbx-spawn --help (last, after task name and --base) exits 0"
+	echo "PASS: pj-sbx-spawn --help (last, after task name and --template) exits 0"
 else
-	echo "FAIL: pj-sbx-spawn --help (last, after task name and --base) exits 0 (got exit $spawn_rc)"
+	echo "FAIL: pj-sbx-spawn --help (last, after task name and --template) exits 0 (got exit $spawn_rc)"
 	failures=$((failures + 1))
 fi
-assert_no_worktree_created "pj-sbx-spawn --help (last, after task name and --base) creates no worktree"
+assert_no_worktree_created "pj-sbx-spawn --help (last, after task name and --template) creates no worktree"
 
 rm -rf "$fixture_repo" "$sandbox_worktree_root"
 
 # --- getting as far as the worktree: start point and template defaults ---
 #
 # These need spawn to actually create its branch + worktree, so `limactl` is
-# shadowed on PATH by a stub that answers every query with nothing and fails
-# `start` with a distinctive exit code -- spawn stops right there, after the
-# worktree exists and before anything would need a real VM (or ssh). Every
-# repo lives under one fixture root because spawn puts each worktree beside
-# its repo, as `<repo>-worktree-<task>`.
+# shadowed on PATH by a stub that logs its arguments, answers `list --json`
+# with $LIMA_LIST_JSON (nothing by default) and every other query with nothing,
+# and fails `start` with a distinctive exit code -- spawn stops right there,
+# after the worktree exists and before anything would need a real VM (or ssh).
+# Every repo lives under one fixture root because spawn puts each worktree
+# beside its repo, as `<repo>-worktree-<task>`.
 
 LIMA_START_RC=42
 fixture_root="$(mktemp -d)"
@@ -345,6 +328,8 @@ stub_bin="$fixture_root/stub-bin"
 mkdir -p "$stub_bin"
 cat > "$stub_bin/limactl" <<STUB
 #!/bin/sh
+printf '%s\n' "\$*" >> "$fixture_root/limactl-calls"
+[ "\$*" = "list --json" ] && printf '%s\n' "\${LIMA_LIST_JSON:-}"
 [ "\${1:-}" = start ] && exit $LIMA_START_RC
 exit 0
 STUB
@@ -398,6 +383,10 @@ feature_tip="$(git -C "$repo" rev-parse feature)"
 
 run_spawn_in "$repo" from-task --template none --from feature
 assert_reached_limactl "spawn --from gets as far as limactl start"
+# A first boot installs the CLIs over npm, which has taken 8 minutes alone;
+# Lima's 10-minute default would give up and stop spawn before the SSH entry.
+assert_contains "$(grep '^start ' "$fixture_root/limactl-calls")" "--timeout 20m" \
+	"spawn gives limactl start a 20-minute boot timeout"
 assert_eq "$feature_tip" "$(git -C "$repo" rev-parse from-task 2>/dev/null)" "spawn --from feature branches the task from feature"
 assert_contains "$spawn_output" "from 'feature' (--from)" "spawn says which start point --from chose"
 assert_eq "$old_main" "$(git -C "$repo" rev-parse main)" "spawn --from doesn't fetch the default branch"
@@ -510,6 +499,21 @@ assert_contains "$spawn_output" "invalid template name '../templates/none' (from
 	"spawn's error names --template as the source"
 rm -f "$no_origin/.pj/sandbox-template"
 
+# --- a task whose VM already exists is refused ---
+
+export LIMA_LIST_JSON='{"name":"taken-task","status":"Running","sshLocalPort":60022}'
+run_spawn_in "$no_origin" taken-task --template none
+assert_exit_code 1 "$spawn_rc" "spawn refuses a task whose Lima instance already exists"
+assert_contains "$spawn_output" "a sandbox named 'taken-task' already exists" "spawn says the sandbox already exists"
+assert_not_ok "spawn creates no branch for a task whose VM exists" \
+	git -C "$no_origin" rev-parse --verify --quiet refs/heads/taken-task
+
+# Lima nests the guest username as config.user.name on the same line.
+export LIMA_LIST_JSON='{"name":"other-vm","status":"Running","config":{"user":{"name":"user-named-task"}}}'
+run_spawn_in "$no_origin" user-named-task --template none
+assert_reached_limactl "spawn isn't fooled by another instance's guest username matching the task"
+unset LIMA_LIST_JSON
+
 # --- a refused worktree path leaves no .worktree record behind ---
 
 mkdir -p "$fixture_root/no-origin-worktree-stray-task"
@@ -587,17 +591,6 @@ assert_contains "$vm_config_text" 'AWS_PROFILE: "fixture-aws-profile"' "spawn --
 
 rm -rf "$fixture_root" "$fixture_templates_root"
 trap - EXIT
-
-# No real VM boots here, so this checks the source: `limactl start` must pass
-# a boot timeout well past Lima's 10-minute default. A first boot downloads the
-# Claude Code and Copilot CLIs over npm, which took 8 minutes alone on a slow
-# network, and when Lima gives up, spawn exits before writing the SSH entry.
-if grep -qE '^limactl start .*--timeout 20m' "$SPAWN"; then
-	echo "PASS: pj-sbx-spawn gives limactl start a 20-minute boot timeout"
-else
-	echo "FAIL: pj-sbx-spawn gives limactl start a 20-minute boot timeout"
-	failures=$((failures + 1))
-fi
 
 echo "$failures failure(s)"
 [ "$failures" -eq 0 ]

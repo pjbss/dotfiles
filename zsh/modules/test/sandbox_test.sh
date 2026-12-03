@@ -1,10 +1,7 @@
 #!/bin/bash
 # sandbox_test.sh
 #
-# Plain-shell tests for zsh/modules/sandbox.zsh, matching the assert style
-# already used in sandbox/test/*.sh. sandbox.zsh defines exactly one
-# function, pj-sbx-ssh (resolving a free-text task name to the same slug
-# spawn/teardown use before invoking `ssh`), so that's what's tested here.
+# Plain-shell tests for zsh/modules/sandbox.zsh, which defines pj-sbx-ssh.
 
 set -euo pipefail
 
@@ -32,8 +29,7 @@ assert_eq() {
 
 # --- pj-sbx-ssh ---
 
-# Stub `ssh` as a shell function so pj-sbx-ssh's connection attempt is
-# captured instead of really dialing out.
+# A function shadows the real ssh, so nothing dials out.
 SSH_CALL_LOG="$(mktemp)"
 ssh() {
 	echo "$*" > "$SSH_CALL_LOG"
@@ -42,6 +38,13 @@ ssh() {
 pj-sbx-ssh 'My Task'
 assert_eq '-t my-task cd /workspace && exec "$SHELL" -l' "$(cat "$SSH_CALL_LOG")" \
 	"pj-sbx-ssh resolves the task name to the same slug spawn/teardown use before invoking ssh, and lands the session in /workspace"
+
+if declare -F sandbox_instance_name >/dev/null || [ -n "${SANDBOX_SSH_PORT_MIN:-}" ]; then
+	echo "FAIL: pj-sbx-ssh leaves task.sh's functions and globals out of the calling shell"
+	failures=$((failures + 1))
+else
+	echo "PASS: pj-sbx-ssh leaves task.sh's functions and globals out of the calling shell"
+fi
 
 rm -f "$SSH_CALL_LOG"
 

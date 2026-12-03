@@ -2,8 +2,7 @@
 # list_test.sh
 #
 # Plain-shell unit tests for sandbox/lib/list.sh (sandbox discovery/status
-# correlation for `pj-sbx-list`). No test framework dependency,
-# same minimal assert style as task_test.sh.
+# correlation for `pj-sbx-list`).
 
 set -euo pipefail
 
@@ -11,6 +10,7 @@ SOURCE="${BASH_SOURCE[0]}"
 TEST_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 SANDBOX_DIR="$(cd -P "$TEST_DIR/.." && pwd)"
 
+. "$SANDBOX_DIR/lib/vm.sh"
 . "$SANDBOX_DIR/lib/list.sh"
 
 failures=0
@@ -30,6 +30,12 @@ assert_eq() {
 
 fixture_root="$(mktemp -d)"
 
+# record_worktree REPO TASK -- the .worktree record spawn writes beside a
+# config, here naming "$fixture_root/REPO/worktrees/TASK".
+record_worktree() {
+	echo "$fixture_root/$1/worktrees/$2" > "$fixture_root/$1/lima-configs/$2.worktree"
+}
+
 # --- empty state ---
 
 empty_output="$(sandbox_list_entries "$fixture_root")"
@@ -37,8 +43,9 @@ assert_eq "" "$empty_output" "sandbox_list_entries prints nothing when no sandbo
 
 # --- one sandbox, running ---
 
-mkdir -p "$fixture_root/myrepo/lima-configs" "$fixture_root/myrepo/worktrees/fix-thing"
+mkdir -p "$fixture_root/myrepo/lima-configs"
 touch "$fixture_root/myrepo/lima-configs/fix-thing.yaml"
+record_worktree myrepo fix-thing
 
 limactl() {
 	echo '{"name":"fix-thing","status":"Running","sshLocalPort":60022}'
@@ -77,8 +84,8 @@ unset -f limactl
 
 # --- two sandboxes, one running, one already torn down/stopped ---
 
-mkdir -p "$fixture_root/myrepo/worktrees/other-task"
 touch "$fixture_root/myrepo/lima-configs/other-task.yaml"
+record_worktree myrepo other-task
 
 limactl() {
 	echo '{"name":"fix-thing","status":"Running","sshLocalPort":60022}'
@@ -106,7 +113,7 @@ assert_eq "$(printf 'fix-thing\t%s/myrepo/worktrees/fix-thing\tRunning\t' "$fixt
 
 unset -f limactl
 
-# --- sandbox_port_mapping (issue 006) ---
+# --- sandbox_port_mapping ---
 
 fixture_config_no_ports="$(mktemp)"
 cat > "$fixture_config_no_ports" <<-'EOF'
@@ -138,9 +145,10 @@ assert_eq "60100:8000,60101:5432" "$(sandbox_port_mapping "$fixture_config_with_
 
 rm -f "$fixture_config_no_ports" "$fixture_config_with_ports"
 
-# --- sandbox_list_entries: port-mapping column (issue 006) ---
+# --- sandbox_list_entries: port-mapping column ---
 
-mkdir -p "$fixture_root/portsrepo/lima-configs" "$fixture_root/portsrepo/worktrees/with-ports"
+mkdir -p "$fixture_root/portsrepo/lima-configs"
+record_worktree portsrepo with-ports
 cat > "$fixture_root/portsrepo/lima-configs/with-ports.yaml" <<-'EOF'
 	ssh:
 	  localPort: 60023
@@ -163,9 +171,9 @@ assert_eq "60100:8000" "$with_ports_output" \
 unset -f limactl
 
 # --- sandbox_list_entries: two sandboxes of the same project, different
-# host-port allocations for the same guest port (issue 006 criterion 3) ---
+# host-port allocations for the same guest port ---
 
-mkdir -p "$fixture_root/portsrepo/worktrees/with-ports-2"
+record_worktree portsrepo with-ports-2
 cat > "$fixture_root/portsrepo/lima-configs/with-ports-2.yaml" <<-'EOF'
 	ssh:
 	  localPort: 60024
@@ -189,7 +197,7 @@ assert_eq "$expected_same_project" "$same_project_output" \
 
 unset -f limactl
 
-# --- a recorded .worktree path wins over the legacy layout ---
+# --- the worktree path is the one spawn recorded, wherever it is ---
 
 mkdir -p "$fixture_root/siblingrepo/lima-configs"
 touch "$fixture_root/siblingrepo/lima-configs/sib-task.yaml"
@@ -203,6 +211,19 @@ assert_eq "$(printf 'sib-task\t/Users/me/src/siblingrepo-worktree-sib-task\tstop
 
 unset -f limactl
 rm -rf "$fixture_root/siblingrepo"
+
+# --- no record: the worktree column is empty ---
+
+mkdir -p "$fixture_root/norecord/lima-configs"
+touch "$fixture_root/norecord/lima-configs/no-record.yaml"
+
+limactl() { :; }
+
+assert_eq "$(printf 'no-record\t\tstopped\t')" "$(sandbox_list_entries "$fixture_root" | grep '^no-record')" \
+	"sandbox_list_entries leaves the worktree path empty when spawn recorded none"
+
+unset -f limactl
+rm -rf "$fixture_root/norecord"
 
 rm -rf "$fixture_root"
 echo "$failures failure(s)"

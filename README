@@ -470,7 +470,7 @@ later with everything where you left it.
     `sandbox/templates/` (or `local/sandbox/templates/`, which wins on a name
     collision). `--template none` is the bare VM, made an explicit choice
     rather than a default. `--template list` prints the valid names and
-    exits. `--base <name>`, its original name, is still accepted as an alias.
+    exits.
   - `.pj/sandbox-template` at the repo root, if present, supplies the
     template when no flag is given: its first non-blank line, trimmed. An
     explicit flag wins over it; an unknown name in it is refused the same way

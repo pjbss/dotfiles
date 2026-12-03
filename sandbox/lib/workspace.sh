@@ -1,11 +1,8 @@
 # workspace.sh
 #
-# VS Code workspace file detection/copy-through for `pj-sbx-spawn`
-# (issue 001): if the source repo has a `<repo_name>.code-workspace` file
-# at its root -- the conventional name VS Code's own "Save Workspace As"
-# defaults to -- copy it into the newly spawned worktree so opening VS
-# Code against the sandboxed task works without hand-recreating the file.
-# Meant to be sourced, not executed directly.
+# Copies a repo's `<repo_name>.code-workspace` into a spawned worktree, so VS
+# Code can open the sandboxed task directly. Meant to be sourced, not executed
+# directly.
 
 # sandbox_workspace_source_path REPO_ROOT
 #
@@ -27,18 +24,10 @@ sandbox_workspace_source_path() {
 
 # sandbox_workspace_write SOURCE_PATH REPO_ROOT WORKTREE_PATH
 #
-# Writes SOURCE_PATH's content to WORKTREE_PATH/$(basename SOURCE_PATH),
-# overwriting any file already there (e.g. one `git worktree add` placed
-# if the source was tracked), and prints the path written.
-#
-# Before writing, rewrites any `folders[].path` entry that's an absolute
-# path equal to REPO_ROOT or a subdirectory of it to the equivalent path
-# under WORKTREE_PATH (issue 002). Relative `folders[].path` entries,
-# absolute entries outside REPO_ROOT, and every other top-level key
-# (settings/launch/tasks/etc.) are left alone. If no entry needed
-# rewriting, the file is written byte-for-byte unchanged -- the JSON is
-# only re-serialized (via `python3 -c`, consistent with this repo's other
-# JSON handling) when a path actually changes.
+# Writes SOURCE_PATH into WORKTREE_PATH (overwriting any tracked copy) and
+# prints the path written. Absolute `folders[].path` entries at or under
+# REPO_ROOT are rewritten to the same place under WORKTREE_PATH; anything else
+# is left alone, and a file needing no rewrite is copied byte-for-byte.
 sandbox_workspace_write() {
 	source_path="$1"
 	repo_root="$2"

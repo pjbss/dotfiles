@@ -1,10 +1,8 @@
 #!/bin/bash
 # help_test.sh
 #
-# Plain-shell unit tests for sandbox/lib/help.sh (--help/-h text
-# extraction for pj-* commands, issue 007; one-line command-summary
-# extraction for pj-help, issue 008). No test framework dependency, same
-# minimal assert style as task_test.sh.
+# Plain-shell unit tests for sandbox/lib/help.sh: --help text extraction,
+# pj-help's one-line summaries, and the shared argument/failure helpers.
 
 set -euo pipefail
 
@@ -105,7 +103,7 @@ assert_eq "" "$empty_file_help" \
 
 rm -f "$fixture_empty"
 
-# --- sandbox_help_summary (issue 008) ---
+# --- sandbox_help_summary ---
 
 summary_from_bare_title="$(sandbox_help_summary "pj-example
 
@@ -124,7 +122,7 @@ assert_eq "$(printf 'pj-sbx-ssh\tConnects into a running sandbox from a terminal
 assert_eq "" "$(sandbox_help_summary "")" \
 	"sandbox_help_summary prints nothing (not a crash) for an empty header"
 
-# --- sandbox_comment_block_above (issue 008) ---
+# --- sandbox_comment_block_above ---
 
 fixture_zsh_module="$(mktemp)"
 cat > "$fixture_zsh_module" <<-'EOF'
@@ -152,6 +150,41 @@ assert_eq "" "$no_match" \
 	"sandbox_comment_block_above prints nothing (not a crash) when the pattern never matches"
 
 rm -f "$fixture_zsh_module"
+
+# --- sandbox_wants_help ---
+
+if sandbox_wants_help some-task --force -h; then
+	echo "PASS: sandbox_wants_help finds -h after other arguments"
+else
+	echo "FAIL: sandbox_wants_help finds -h after other arguments"
+	failures=$((failures + 1))
+fi
+
+if sandbox_wants_help some-task --help-me; then
+	echo "FAIL: sandbox_wants_help ignores arguments that merely start with --help"
+	failures=$((failures + 1))
+else
+	echo "PASS: sandbox_wants_help ignores arguments that merely start with --help"
+fi
+
+# --- sandbox_fail ---
+
+fixture_failing_command="$(mktemp -d)/pj-failing-example"
+cat > "$fixture_failing_command" <<EOF
+#!/bin/sh
+. "$SANDBOX_DIR/lib/help.sh"
+sandbox_fail "it went wrong"
+echo "not reached"
+EOF
+chmod +x "$fixture_failing_command"
+
+fail_rc=0
+fail_output="$("$fixture_failing_command" 2>&1 >/dev/null)" || fail_rc=$?
+assert_eq "1" "$fail_rc" "sandbox_fail exits 1"
+assert_eq "pj-failing-example: it went wrong" "$fail_output" \
+	"sandbox_fail prints the message on stderr, prefixed with the command's name"
+
+rm -rf "$(dirname "$fixture_failing_command")"
 
 echo "$failures failure(s)"
 [ "$failures" -eq 0 ]

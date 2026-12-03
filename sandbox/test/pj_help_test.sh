@@ -1,7 +1,7 @@
 #!/bin/bash
 # pj_help_test.sh
 #
-# Plain-shell tests for bin/pj-help (issue 008): indexes every
+# Plain-shell tests for bin/pj-help: indexes every
 # `pj-`-prefixed sandbox command with a one-line description derived from
 # its own header/doc comment, scoped strictly to the `pj-` namespace, and
 # picks up a newly-added `pj-`-prefixed bin/ command with no code change.

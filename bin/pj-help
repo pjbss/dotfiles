@@ -1,19 +1,11 @@
 #!/bin/sh
 # pj-help
 #
-# Indexes every `pj-`-prefixed sandbox command with a one-line description
-# each, so there's a single place to discover what's available without
-# reading source. Descriptions are sourced straight from each command's
-# own header/doc comment (sandbox/lib/help.sh -- the same parsing `--help`
-# uses, issue 007), not a separately hand-maintained manifest, so a new
-# `pj-`-prefixed bin/ command with its own header comment shows up here
-# automatically. Deliberately scoped to just the `pj-` namespace, not a
-# repo-wide alias index (`l`, `la`, `reload!`, etc. never appear).
-#
-# `pj-sbx-ssh` is the one exception with no `bin/pj-sbx-*` counterpart --
-# it's a zsh function in zsh/modules/sandbox.zsh, so its description is
-# read from the doc comment directly above that function definition
-# instead of a script header.
+# Indexes every `pj-` command with a one-line description of each.
+# Descriptions come from each command's own header comment, the same text
+# `--help` prints, so a new bin/pj-* script shows up here with no change.
+# `pj-sbx-ssh`, a zsh function in zsh/modules/sandbox.zsh, is read from the
+# comment above its definition.
 #
 # Usage: pj-help [--help|-h]
 
@@ -24,16 +16,13 @@ while [ -h "$SOURCE" ]; do SOURCE="$(readlink "$SOURCE")"; done
 BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 
+. "$DOTFILES_HOME/sandbox/lib/color.sh"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
-	esac
-done
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
 
 summaries=""
 for script in "$DOTFILES_HOME"/bin/pj-*; do

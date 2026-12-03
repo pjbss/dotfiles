@@ -30,16 +30,13 @@ while [ -h "$SOURCE" ]; do SOURCE="$(readlink "$SOURCE")"; done
 BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 
+. "$DOTFILES_HOME/sandbox/lib/color.sh"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
-	esac
-done
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
 
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 . "$DOTFILES_HOME/sandbox/lib/ssh_config.sh"
@@ -59,58 +56,34 @@ for arg in "$@"; do
 done
 
 if [ -z "$task_name" ]; then
-	echo "usage: pj-sbx-teardown <task-name> [--force]" >&2
+	printf '%sUsage:%s pj-sbx-teardown <task-name> [--force]\n' "$C_BOLD" "$C_RESET" >&2
 	exit 1
 fi
 
-if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
-	echo "pj-sbx-teardown: must be run from inside a git repository" >&2
-	exit 1
-fi
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 
 repo_root="$(git rev-parse --show-toplevel)"
-
-# repo_name is the *origin* repo's directory name, not repo_root's own
-# basename -- resolved via --git-common-dir rather than --show-toplevel so
-# this still finds the right sandbox_root when pj-sbx-teardown is run from
-# inside one of the tool's own spawned worktrees (e.g.
-# ~/src/fire-worktree-wtools-781): --show-toplevel there
-# returns that worktree's own path, whose basename
-# ("fire-worktree-wtools-781") is not the repo name ("fire") -- confirmed directly, where
-# it caused a real, already-existing sandbox to be reported as not found.
-# --git-common-dir, by contrast, always resolves to the original repo's
-# shared .git directory regardless of which worktree it's invoked from
-# (see pj-sbx-spawn's repo_gitdir, which relies on the same property).
-repo_gitdir="$(cd "$repo_root" && cd "$(git rev-parse --git-common-dir)" && pwd)"
-repo_name="$(basename "$(dirname "$repo_gitdir")")"
+repo_gitdir="$(sandbox_repo_gitdir "$repo_root")"
+repo_name="$(sandbox_repo_name "$repo_gitdir")"
 
 instance_name="$(sandbox_instance_name "$task_name")"
 
-sandbox_root="${SANDBOX_WORKTREE_ROOT:-$HOME/.sandbox-worktrees}/$repo_name"
+sandbox_root="$(sandbox_root_for "$repo_name")"
 vm_config="$sandbox_root/lima-configs/$instance_name.yaml"
 
-if [ ! -e "$vm_config" ]; then
-	echo "pj-sbx-teardown: no sandbox named '$instance_name' found" >&2
-	exit 1
-fi
+[ -e "$vm_config" ] || sandbox_fail "no sandbox named '$instance_name' found"
 
 # Stopped before the integrity check, so nothing can change between the check
 # and the deletion that follows it.
-if ! sandbox_vm_stop "$instance_name"; then
-	echo "pj-sbx-teardown: couldn't stop Lima VM '$instance_name' -- nothing torn down; stop it with 'limactl stop --force $instance_name' and re-run" >&2
-	exit 1
-fi
+sandbox_vm_stop "$instance_name" ||
+	sandbox_fail "couldn't stop Lima VM '$instance_name' -- nothing torn down; stop it with 'limactl stop --force $instance_name' and re-run"
 
 # A failed check aborts here and strands nothing: the VM (stopped, not
 # deleted), the SSH entry and the render artifacts are all exactly as they
 # were, and re-running works once you're satisfied.
 gitdir_manifest="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
 worktree_record="$sandbox_root/lima-configs/$instance_name.worktree"
-if [ -f "$worktree_record" ]; then
-	worktree_path="$(cat "$worktree_record")"
-else
-	worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
-fi
+worktree_path="$(sandbox_task_worktree "$sandbox_root" "$repo_gitdir" "$instance_name")"
 
 if differences="$(sandbox_gitdir_verify "$repo_gitdir" "$gitdir_manifest" "$worktree_path")"; then
 	echo "pj-sbx-teardown: git directory integrity check passed"
@@ -136,11 +109,9 @@ else
 	exit 1
 fi
 
-# `limactl list <name>` exits non-zero when Lima has no record of the
-# instance at all (deleted out of band, or by an earlier teardown that got
-# this far). `limactl delete --force` removes a stopped instance as readily as
-# a running one. A failed delete is reported, but the SSH entry and render
-# artifacts below are still removed; the exit status says it failed.
+# Lima may have no such instance already (deleted out of band, or by an earlier
+# teardown that got this far). A failed delete is reported, but the SSH entry
+# and render artifacts below are still removed; the exit status says it failed.
 delete_failed=""
 if limactl list "$instance_name" >/dev/null 2>&1; then
 	echo "pj-sbx-teardown: deleting Lima VM '$instance_name'..."

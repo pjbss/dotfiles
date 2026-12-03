@@ -40,14 +40,10 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/color.sh"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
-	esac
-done
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
 
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
 . "$DOTFILES_HOME/sandbox/lib/gitdir_guard.sh"
@@ -61,10 +57,7 @@ if [ -z "$task_name" ]; then
 	exit 1
 fi
 
-if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
-	printf "%spj-sbx-verify:%s must be run from inside a git repository\n" "$C_RED" "$C_RESET" >&2
-	exit 1
-fi
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 
 repo_root="$(git rev-parse --show-toplevel)"
 repo_gitdir="$(sandbox_repo_gitdir "$repo_root")"
@@ -73,12 +66,7 @@ repo_name="$(sandbox_repo_name "$repo_gitdir")"
 instance_name="$(sandbox_instance_name "$task_name")"
 sandbox_root="$(sandbox_root_for "$repo_name")"
 manifest_path="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
-worktree_record="$sandbox_root/lima-configs/$instance_name.worktree"
-if [ -f "$worktree_record" ]; then
-	worktree_path="$(cat "$worktree_record")"
-else
-	worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
-fi
+worktree_path="$(sandbox_task_worktree "$sandbox_root" "$repo_gitdir" "$instance_name")"
 
 if differences="$(sandbox_gitdir_verify "$repo_gitdir" "$manifest_path" "$worktree_path")"; then
 	printf "%spj-sbx-verify:%s '%s' is clean -- nothing outside objects/refs changed in %s\n" \

@@ -1,8 +1,38 @@
 # vm.sh
 #
-# Lima VM lifecycle helpers shared by the host-side commands that have to stop
-# a sandbox before acting on what it wrote. Meant to be sourced, not executed
+# Lima VM queries and lifecycle helpers. Meant to be sourced, not executed
 # directly.
+
+# sandbox_vm_list_json
+#
+# `limactl list --json`: one JSON object per instance, one per line, or nothing
+# if limactl fails. Callers grep it rather than parse it, picking keys unique
+# enough not to collide with the nested config.
+sandbox_vm_list_json() {
+	limactl list --json 2>/dev/null || true
+}
+
+# sandbox_vm_instances
+#
+# Prints "<name> <status>" for every Lima instance. Takes each line's first
+# "name"/"status" match, which is the instance's own top-level field: Lima also
+# nests config.user.name (the guest username) on the same line.
+sandbox_vm_instances() {
+	sandbox_vm_list_json | while IFS= read -r line; do
+		name="$(echo "$line" | grep -Eo '"name":"[^"]*"' | head -1 | sed -E 's/.*:"(.*)"/\1/')"
+		status="$(echo "$line" | grep -Eo '"status":"[^"]*"' | head -1 | sed -E 's/.*:"(.*)"/\1/')"
+		[ -n "$name" ] && printf '%s %s\n' "$name" "$status"
+	done
+}
+
+# sandbox_vm_host_ports
+#
+# Prints every host port claimed by a Lima instance, one per line: each
+# instance's sshLocalPort and every config.portForwards[].hostPort.
+sandbox_vm_host_ports() {
+	# `|| true`: no match is not an error, and sh's `set -e` would treat it as one.
+	sandbox_vm_list_json | grep -Eo '"(sshLocalPort|hostPort)":[0-9]+' | grep -Eo '[0-9]+$' || true
+}
 
 # sandbox_vm_status INSTANCE
 #

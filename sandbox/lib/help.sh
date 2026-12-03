@@ -1,20 +1,35 @@
 # help.sh
 #
-# Shared `--help`/`-h` text extraction for the `pj-*` sandbox commands
-# (issue 007) and `pj-help` (issue 008): every script's own leading
-# header comment is its documentation, so this reads that instead of a
-# separately hand-maintained usage string that could drift out of sync.
-# Meant to be sourced, not executed directly.
+# Shared plumbing for the `pj-*` commands: `--help` text read from each
+# script's own header comment (so usage can't drift from a separate string),
+# and the one-line summaries `pj-help` indexes. Meant to be sourced, not
+# executed directly.
+
+# sandbox_wants_help ARGS...
+#
+# True if --help or -h is anywhere among ARGS.
+sandbox_wants_help() {
+	for arg in "$@"; do
+		case "$arg" in
+			--help | -h) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# sandbox_fail MESSAGE
+#
+# Prints "<command>: MESSAGE" to stderr, the command name in red when color.sh
+# enabled color, and exits 1.
+sandbox_fail() {
+	printf '%s%s:%s %s\n' "${C_RED:-}" "${0##*/}" "${C_RESET:-}" "$1" >&2
+	exit 1
+}
 
 # sandbox_script_help SCRIPT_PATH
 #
-# Prints SCRIPT_PATH's leading `#`-prefixed header comment block, stripping
-# each line's leading `#` marker (plus one following space, if present).
-# Skips a `#!` shebang line first, if line 1 is one. Stops at the first
-# line that isn't a comment (blank or code), so it never bleeds into the
-# script body below the header. Prints nothing -- not an error -- for a
-# script with no header comment at all (e.g. a shebang immediately
-# followed by code).
+# Prints SCRIPT_PATH's leading comment block with the `# ` markers stripped,
+# skipping a shebang and stopping at the first non-comment line.
 sandbox_script_help() {
 	script_path="$1"
 
@@ -45,18 +60,10 @@ sandbox_help_prescan() {
 
 # sandbox_comment_block_above FILE LINE_PREFIX
 #
-# Prints the contiguous `#`-prefixed comment block immediately preceding
-# the first line in FILE that starts with the literal string LINE_PREFIX
-# (a plain substring match, not a regex -- avoids the caller ever needing
-# to escape regex metacharacters for something like a literal
-# `funcname() {`), stripping each line's leading `#` marker the same way
-# sandbox_script_help does. For doc comments that sit directly above a
-# function definition rather than at the top of a script (e.g.
-# `pj-sbx-ssh` in zsh/modules/sandbox.zsh, which has no `bin/`
-# counterpart -- issue 008). Prints nothing -- not an error -- if
-# LINE_PREFIX never matches, or if the matching line has no comment block
-# immediately above it (any intervening blank/code line resets the
-# block).
+# Prints the comment block directly above the first line of FILE starting with
+# the literal LINE_PREFIX, markers stripped as in sandbox_script_help. For a
+# function's doc comment, e.g. `pj-sbx-ssh() {` in zsh/modules/sandbox.zsh.
+# Prints nothing if there's no match or no comment directly above it.
 sandbox_comment_block_above() {
 	file_path="$1"
 	line_prefix="$2"
@@ -70,13 +77,9 @@ sandbox_comment_block_above() {
 
 # sandbox_help_summary HEADER_TEXT
 #
-# Given a header comment block already stripped of its `#` markers (as
-# printed by sandbox_script_help or sandbox_comment_block_above),
-# extracts the command name -- the title line's first whitespace-
-# delimited token, so `pj-sbx-ssh <task-name>` collapses to just
-# `pj-sbx-ssh` -- and its one-line description -- the first non-blank
-# line after the title. Prints "name\tdescription" (issue 008's `pj-help`
-# index format). Prints nothing for an empty/malformed header.
+# Prints "name\tdescription" from a stripped header: name is the title line's
+# first word (so `pj-sbx-ssh <task-name>` gives `pj-sbx-ssh`), description the
+# first non-blank line after it. Prints nothing for an empty header.
 sandbox_help_summary() {
 	header_text="$1"
 

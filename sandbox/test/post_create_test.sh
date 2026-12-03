@@ -2,9 +2,7 @@
 # post_create_test.sh
 #
 # Plain-shell unit tests for sandbox/lib/post_create.sh (`--post-create`
-# path-vs-command resolution for `pj-sbx-spawn`, issue 014). No test
-# framework dependency, same minimal assert style as workspace_test.sh/
-# base_template_test.sh.
+# path-vs-command resolution for `pj-sbx-spawn`).
 
 set -euo pipefail
 

@@ -1,129 +1,73 @@
 #!/bin/sh
 # pj-sbx-spawn
 #
-# Spawns an isolated per-task sandbox: a new git branch + worktree on the
-# host, plus an ephemeral Lima VM (booted from sandbox/lima-template.yaml)
-# with that worktree mounted read-write, Docker plus the Claude Code and
-# GitHub Copilot CLIs provisioned unconditionally, and a VS Code
-# Remote-SSH-ready `ssh <task-name>` entry. By default the VM gets no GitHub
-# or AWS credentials at all; `--with-creds` opts in to them (see below).
-#
-# Also bootstraps this dotfiles repo inside the VM so the guest gets the
-# same zsh aliases/functions as the host, and forwards Claude Code's own
-# sandbox token. Claude Code needs one manual one-time step for passwordless auth
-# inside sandboxes: run `claude setup-token` on the host, then save the
-# resulting token yourself (don't paste it through an agent/chat) to
-# `~/.claude/sandbox-oauth-token`, e.g.:
-#   claude setup-token
-#   echo '<token from above>' > ~/.claude/sandbox-oauth-token
-#   chmod 600 ~/.claude/sandbox-oauth-token
-# Every future spawn picks that file up automatically from then on (read
-# from the host here, the same way the --with-creds gh token below is, since ~/.claude
-# itself is deliberately not mounted into the VM -- see lima-template.yaml).
-# Without it, Claude Code still works inside the VM, just via an
-# interactive login the first time.
-#
-# Separately, this also seeds the guest's onboarding/bypass-permissions
-# disclaimer state directly into ~/.claude.json (see the guest bootstrap
-# below): CLAUDE_CODE_OAUTH_TOKEN alone does not skip Claude Code's
-# first-run onboarding wizard on a brand-new VM, and even accepting the
-# bypass-permissions disclaimer interactively once didn't reliably persist
-# (confirmed directly against two spawned sandboxes). With this seeded,
-# `claude --bg "<prompt>" --dangerously-skip-permissions` works headlessly
-# with zero manual intervention per VM.
-#
-# All of the above -- the forwarded tokens and making zsh the
-# active shell -- are exported/exec'd from the guest's own bash login file
-# rather than via `/etc/environment`/`chsh`, since this VM's single SSH
-# ControlMaster connection (opened by Lima at boot) makes every later
-# session reuse whatever PAM/passwd read at that original connection time,
-# no matter how many times you reconnect (confirmed directly; see the
-# comment above the relevant block below for the full explanation).
+# Spawns an isolated per-task sandbox: a new git branch + worktree on the host,
+# plus an ephemeral Lima VM (booted from sandbox/lima-template.yaml) with that
+# worktree mounted read-write at /workspace, Docker plus the Claude Code and
+# GitHub Copilot CLIs provisioned, this dotfiles repo bootstrapped for the same
+# zsh setup as the host, and a VS Code Remote-SSH-ready `ssh <task-name>` entry.
+# By default the VM gets no GitHub or AWS credentials at all.
 #
 # Usage: pj-sbx-spawn <task-name> [--template <name>] [--from <ref>] [--ports <comma-separated-list>] [--post-create <path-or-command>] [--with-creds] [--with-issues] [--help|-h]
 #
-# --template <name> is single-valued (no comma-separated/combined
-# templates): it selects one of the named provisioning templates under
-# sandbox/templates/ (see sandbox/lib/base_template.sh), including `none`
-# for today's bare-VM provisioning made an explicit, nameable choice.
-# `--base <name>` is still accepted as an alias (its original name, renamed
-# because it read like `gh stack init --base` in the same workflow).
-# When neither flag is given, the name comes from the repo's
-# `.pj/sandbox-template` file (first non-blank line), so a repo that always
-# wants the same provisioning can say so once; an explicit flag wins over
-# the file. With neither, spawn refuses -- there's no implicit default.
-# `--help`/`-h` lists every currently-valid name below (read straight from
-# sandbox/templates/, so it can't drift out of sync as templates are
-# added/removed); `--template list` prints that same list on its own (one
-# name per line) and exits, without requiring a task name or touching any
-# branch/worktree/VM.
+# The task name's slug names the branch, the worktree (beside the repo, as
+# <repo>-worktree-<slug>) and the VM. A branch that already exists gets a new
+# worktree ("attach"); a worktree left behind by pj-sbx-teardown is reused
+# ("resume").
 #
-# --from <ref> is optional, and sets where a *new* task branch starts. By
-# default that's the repo's default branch (from origin/HEAD, e.g. `main`),
-# first fast-forwarded from origin when git can do so without touching a
-# working tree (best-effort: offline just means branching from what's local,
-# with a warning if local is known to be behind). Without an origin/HEAD it
-# falls back to HEAD. `--from HEAD` branches from whatever the host has
-# checked out, which is what spawn did before this flag existed -- and what
-# left task branches sitting on unrelated feature branches or a stale main.
-# An explicit --from never fetches. Ignored, with a note, when the task's
-# branch already exists (attach/resume): that branch keeps its own history.
+# --template <name> selects one provisioning template (single-valued) from
+# sandbox/templates/ or local/sandbox/templates/ (local wins on a name clash);
+# `none` is the bare VM. Without the flag, the name is the first non-blank line
+# of the repo's `.pj/sandbox-template`; with neither, spawn refuses.
+# `--template list` prints the valid names and exits; `--help` lists them below.
 #
-# --ports <comma-separated-list> is optional: each listed guest port (e.g.
-# `--ports 8000,5432`) is forwarded to that same host port when it's free,
-# or otherwise to the first free port found scanning upward from it
-# (sandbox_allocate_ports, sandbox/lib/task.sh) -- never reusing a host
-# port already claimed by another running sandbox, nor one already bound
-# by some unrelated host process, so the same project can run in multiple
-# sandboxes at once without their forwarded ports colliding. The resulting
-# host<->guest mapping is printed once the VM is up. Omitting `--ports`
-# leaves forwarding unchanged (SSH-only).
+# --from <ref> sets where a *new* task branch starts. By default that's the
+# repo's default branch (from origin/HEAD), first fast-forwarded from origin
+# when git can do so without touching a working tree (offline just means
+# branching from what's local, with a warning if it's known to be behind);
+# without an origin/HEAD, HEAD. An explicit --from never fetches. Ignored, with
+# a note, when the task's branch already exists.
 #
-# --with-creds is optional, and opts the VM in to the host's GitHub and AWS
-# credentials: the host's `gh auth token` is forwarded as GH_TOKEN/
-# GITHUB_TOKEN, and `~/.config/gh`, `~/.aws` and `AWS_PROFILE` are passed
-# through read-only. That token can push to any repo the host user can, so
-# leave it off for a VM that will run an unattended coding agent. Without it
+# --ports <comma-separated-list> forwards each listed guest port (e.g.
+# `--ports 8000,5432`) to that same host port when it's free, or else to the
+# first free port above it -- never one another running sandbox or a host
+# process already holds. The mapping is printed once the VM is up. Without it,
+# only SSH is forwarded.
+#
+# --with-creds opts the VM in to the host's GitHub and AWS credentials: the
+# host's `gh auth token` as GH_TOKEN/GITHUB_TOKEN, and `~/.config/gh`, `~/.aws`
+# and `AWS_PROFILE` read-only. That token can push to any repo the host user
+# can, so leave it off for a VM running an unattended coding agent. Without it
 # (the default) the VM can read and write /workspace and nothing else: a
-# credential that was never forwarded can't be exfiltrated by a prompt
-# injection sitting in the repo the agent was pointed at. Claude Code's own
-# token is forwarded either way -- without it the agent can't run at all.
-# `--no-creds` is still accepted and changes nothing, since it is the default.
+# credential never forwarded can't be exfiltrated by a prompt injection in the
+# repo. `--no-creds` is accepted and changes nothing.
 #
-# Separately, and regardless of any flag, an integrity manifest of the
-# spawning repo's real git directory is recorded on the host before the VM
-# boots (sandbox/lib/gitdir_guard.sh). That directory is mounted read-write, so
-# a file planted in its `hooks/` would run on the *host* on the next host-side
-# git command, and its `config` can achieve the same via core.hooksPath, a
-# filter.*.clean command, or an `ext::` remote url. `pj-sbx-verify` re-checks
-# the manifest, and pj-sbx-teardown does so automatically. The check lives on
-# the host precisely because the guest has passwordless sudo and could remove
-# any guard placed inside the VM.
+# --with-issues copies the repo's gitignored `issues/` tree into a created or
+# attached worktree, for when the planning happened on the host. A resumed
+# worktree keeps its own.
 #
-# --with-issues is optional: it copies the source repo's `issues/` tree into a
-# newly created worktree. `issues/` is gitignored working state, so `git
-# worktree add` does not carry it across -- which is usually right (plan inside
-# the sandbox and it lands in /workspace directly), but is wrong when the
-# planning already happened on the host and the point of the spawn is to go
-# implement it. Only for create/attach, like --post-create: a resumed worktree
-# already has its own tree, and overwriting it would discard completed work.
+# --post-create <path-or-command> runs in the guest, as the regular user in
+# /workspace, after the bootstrap. A value naming an existing host file
+# (relative to the repo root, or absolute) runs that file's content as a
+# script; anything else runs as a shell command. Runs for create and attach,
+# not resume (the worktree keeps what an earlier run installed). A non-zero
+# exit aborts spawn, leaving the branch/worktree/VM in place.
 #
-# --post-create <path-or-command> is optional (see
-# issues/prd-post-create.md): if the value resolves to an existing file on
-# the host (sandbox_post_create_resolve, sandbox/lib/post_create.sh -- a
-# relative value against the repo root, an absolute one as-is, so the
-# script can live outside the repo being spawned), its content is read
-# fresh at spawn time and run in the guest as a script; otherwise the value
-# itself is run verbatim as a shell command. Either way it runs over SSH as
-# the regular guest user, with /workspace as the working directory, once
-# the guest bootstrap above (dotfiles sync, zsh handoff, token forwarding,
-# Atlassian MCP registration) has completed. Runs once per worktree: for
-# both a brand-new branch+worktree and "attach" (an existing branch getting
-# a new worktree), but not "resume" (reusing a worktree left behind by a prior
-# teardown), since that worktree's on-disk state -- including anything a
-# prior `--post-create` already installed -- persists across teardown. A
-# non-zero exit aborts pj-sbx-spawn immediately, leaving the
-# branch/worktree/VM already created in place (no rollback).
+# Regardless of flags, an integrity manifest of the repo's real git directory
+# is recorded on the host before the VM boots (sandbox/lib/gitdir_guard.sh).
+# That directory is mounted read-write, and a file planted in its `hooks/` or
+# `config` would run on the *host*. `pj-sbx-verify` re-checks it, and
+# pj-sbx-teardown does so automatically.
+#
+# Claude Code's own token is always forwarded, from
+# `~/.claude/sandbox-oauth-token` on the host. Create it once (don't paste the
+# token through an agent/chat):
+#   claude setup-token
+#   echo '<token from above>' > ~/.claude/sandbox-oauth-token
+#   chmod 600 ~/.claude/sandbox-oauth-token
+# Without it, Claude Code inside the VM needs an interactive login. The guest's
+# onboarding and bypass-permissions state is seeded too, so
+# `claude --bg "<prompt>" --dangerously-skip-permissions` works headlessly.
 
 # One brace group ending in `exit`, so sh parses the whole script before
 # running it and a host edit mid-run cannot land it at a stale offset (see
@@ -140,27 +84,20 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 . "$DOTFILES_HOME/sandbox/lib/base_template.sh"
 
-# Both overridable from the environment so the tests can point spawn at
-# fixture directories instead of writing into this repo's own tree.
+# Overridable so tests can point spawn at fixture directories. The local one is
+# gitignored and needn't exist.
 templates_dir="${DOTFILES_SANDBOX_TEMPLATES_DIR:-$DOTFILES_HOME/sandbox/templates}"
-
-# Gitignored, machine/company-specific --template templates: merged with
-# templates_dir above by every sandbox_base_template_* call below, local wins
-# on a name collision. Doesn't need to exist -- see local/ in the README.
 local_templates_dir="${DOTFILES_SANDBOX_LOCAL_TEMPLATES_DIR:-$DOTFILES_HOME/local/sandbox/templates}"
 
-for arg in "$@"; do
-	case "$arg" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			echo
-			sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
-			exit 0
-			;;
-	esac
-done
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	echo
+	sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
+	exit 0
+fi
 
 . "$DOTFILES_HOME/sandbox/lib/task.sh"
+. "$DOTFILES_HOME/sandbox/lib/vm.sh"
 . "$DOTFILES_HOME/sandbox/lib/ssh_config.sh"
 . "$DOTFILES_HOME/sandbox/lib/worktree.sh"
 . "$DOTFILES_HOME/sandbox/lib/workspace.sh"
@@ -168,10 +105,9 @@ done
 . "$DOTFILES_HOME/sandbox/lib/gitdir_guard.sh"
 
 task_name=""
-base_name=""
-# Which flag (or file) base_name came from, so an error names what the user
-# actually typed -- `--base` still works, and the file needs naming outright.
-base_source=""
+template_name=""
+# Where template_name came from (--template or the file), for error messages.
+template_source=""
 from_ref=""
 from_given=""
 ports_arg=""
@@ -192,9 +128,9 @@ while [ $# -gt 0 ]; do
 			with_issues=1
 			shift
 			;;
-		--template | --base)
-			base_source="$1"
-			base_name="${2:-}"
+		--template)
+			template_source="$1"
+			template_name="${2:-}"
 			[ $# -ge 2 ] && shift 2 || shift
 			;;
 		--from)
@@ -217,7 +153,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-if [ "$base_name" = "list" ]; then
+if [ "$template_name" = "list" ]; then
 	sandbox_base_template_list "$templates_dir" "$local_templates_dir"
 	exit 0
 fi
@@ -231,22 +167,21 @@ if [ -z "$task_name" ]; then
 fi
 
 if [ -n "$from_given" ] && [ -z "$from_ref" ]; then
-	printf '%spj-sbx-spawn:%s --from needs a ref (a branch, tag or commit; --from HEAD for the checked-out one)\n' "$C_RED" "$C_RESET" >&2
-	exit 1
+	sandbox_fail "--from needs a ref (a branch, tag or commit; --from HEAD for the checked-out one)"
 fi
 
 # No flag: fall back to the repo's own default, if it keeps one. Outside a git
 # repo there's no file to read; the repo check further down reports that.
-if [ -z "$base_source" ] && template_repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+if [ -z "$template_source" ] && template_repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
 	template_file="$template_repo_root/.pj/sandbox-template"
-	if base_name="$(sandbox_template_name_from_file "$template_file")"; then
-		base_source="$template_file"
+	if template_name="$(sandbox_template_name_from_file "$template_file")"; then
+		template_source="$template_file"
 	else
-		base_name=""
+		template_name=""
 	fi
 fi
 
-if [ -z "$base_name" ]; then
+if [ -z "$template_name" ]; then
 	{
 		printf '%spj-sbx-spawn:%s --template <name> is required (or put a default name in the repo'"'"'s .pj/sandbox-template)\n\n' "$C_RED" "$C_RESET"
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
@@ -257,26 +192,23 @@ fi
 # A name that isn't a plain file name could resolve outside the templates
 # directories -- `../../agents` from a cloned repo's .pj/sandbox-template --
 # and a template can copy host files into the guest or mount host paths.
-if ! sandbox_base_template_name_valid "$base_name"; then
-	printf "%spj-sbx-spawn:%s invalid template name '%s' (from %s) -- a template name can't be empty, contain '/', or start with '.'\n" "$C_RED" "$C_RESET" "$base_name" "$base_source" >&2
-	exit 1
+if ! sandbox_base_template_name_valid "$template_name"; then
+	sandbox_fail "invalid template name '$template_name' (from $template_source) -- a template name can't be empty, contain '/', or start with '.'"
 fi
 
-if ! base_template_path="$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" "$base_name")"; then
+if ! base_template_path="$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" "$template_name")"; then
 	{
-		case "$base_source" in
-			--*) printf "%spj-sbx-spawn:%s unrecognized %s '%s'\n\n" "$C_RED" "$C_RESET" "$base_source" "$base_name" ;;
-			*) printf "%spj-sbx-spawn:%s unrecognized template '%s' (from %s)\n\n" "$C_RED" "$C_RESET" "$base_name" "$base_source" ;;
+		case "$template_source" in
+			--*) printf "%spj-sbx-spawn:%s unrecognized %s '%s'\n\n" "$C_RED" "$C_RESET" "$template_source" "$template_name" ;;
+			*) printf "%spj-sbx-spawn:%s unrecognized template '%s' (from %s)\n\n" "$C_RED" "$C_RESET" "$template_name" "$template_source" ;;
 		esac
 		sandbox_base_template_names_block "$templates_dir" "$local_templates_dir"
 	} >&2
 	exit 1
 fi
 
-# base_template_path may be a flat file (today's shape) or a directory
-# (issue 010, for a template needing more than a provisioning script) --
-# these derive the provisioning-script/extra-mounts/extra-files/extra-
-# port-forward-rule fragments to splice from either shape uniformly.
+# A template is a flat provisioning file or a directory; these resolve each
+# fragment to splice from either shape.
 base_provision_path="$(sandbox_base_template_provision_path "$base_template_path")"
 base_mounts_path="$(sandbox_base_template_mounts_path "$base_template_path")"
 base_files_manifest_path="$(sandbox_base_template_files_path "$base_template_path")"
@@ -289,82 +221,40 @@ if [ -n "$ports_arg" ]; then
 		case "$guest_port" in
 			''|*[!0-9]*)
 				IFS="$old_ifs"
-				printf "%spj-sbx-spawn:%s invalid --ports '%s' -- must be a comma-separated list of port numbers\n" "$C_RED" "$C_RESET" "$ports_arg" >&2
-				exit 1
+				sandbox_fail "invalid --ports '$ports_arg' -- must be a comma-separated list of port numbers"
 				;;
 		esac
 	done
 	IFS="$old_ifs"
 fi
 
-if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
-	printf "%spj-sbx-spawn:%s must be run from inside a git repository\n" "$C_RED" "$C_RESET" >&2
-	exit 1
-fi
+git rev-parse --show-toplevel >/dev/null 2>&1 || sandbox_fail "must be run from inside a git repository"
 
 repo_root="$(git rev-parse --show-toplevel)"
 
-# Checked up front, before anything is written, even though --from only
-# matters for a branch that doesn't exist yet: a typo'd ref is a mistake
-# either way, and finding out after the VM boots would be worse.
+# Checked before anything is written, even though --from only matters for a
+# new branch: a typo'd ref is a mistake either way.
 if [ -n "$from_ref" ] && ! git -C "$repo_root" rev-parse --verify --quiet "$from_ref^{commit}" >/dev/null; then
-	printf "%spj-sbx-spawn:%s --from '%s' isn't a commit in this repo\n" "$C_RED" "$C_RESET" "$from_ref" >&2
-	exit 1
+	sandbox_fail "--from '$from_ref' isn't a commit in this repo"
 fi
 
-# The repo's real (common) git directory -- NOT repo_root itself. A linked
-# worktree's `.git` is a file pointing at an absolute host path under this
-# directory (`.../worktrees/<name>`), so the VM needs this exact directory
-# mounted at the same absolute path for any git command inside the spawned
-# worktree to work at all (see sandbox_render_lima_config's doc comment
-# and lima-template.yaml for the full explanation). Resolved via `cd` into
-# whatever (possibly relative) path `--git-common-dir` reports, rather
-# than assuming "$repo_root/.git" directly, so this also works correctly
-# if repo_root is itself already a linked worktree of some other repo.
-repo_gitdir="$(cd "$repo_root" && cd "$(git rev-parse --git-common-dir)" && pwd)"
-
-# repo_name is the *origin* repo's directory name -- derived from
-# repo_gitdir's parent, not repo_root's own basename, since repo_root is
-# that same already-a-linked-worktree case repo_gitdir's own comment
-# above accounts for: --show-toplevel there returns the worktree's own
-# path (e.g. ~/src/fire-worktree-wtools-781), whose basename isn't the repo name. Nesting a spawn inside one of this tool's own spawned
-# worktrees would otherwise write into the wrong sandbox_root entirely
-# (confirmed against pj-sbx-teardown hitting the identical bug for a real
-# already-existing sandbox).
-repo_name="$(basename "$(dirname "$repo_gitdir")")"
-
-# The same slug is used as the branch name, worktree directory name, and
-# Lima instance name -- one canonical identifier per task rather than three
-# independently-derived ones.
+repo_gitdir="$(sandbox_repo_gitdir "$repo_root")"
+repo_name="$(sandbox_repo_name "$repo_gitdir")"
 instance_name="$(sandbox_instance_name "$task_name")"
 
-if limactl list --json 2>/dev/null | grep -qF "\"name\":\"$instance_name\""; then
-	printf "%spj-sbx-spawn:%s a sandbox named '%s' already exists -- pick a different task name or tear it down first\n" "$C_RED" "$C_RESET" "$instance_name" >&2
-	exit 1
+if sandbox_vm_instances | cut -d' ' -f1 | grep -qxF "$instance_name"; then
+	sandbox_fail "a sandbox named '$instance_name' already exists -- pick a different task name or tear it down first"
 fi
 
-sandbox_root="${SANDBOX_WORKTREE_ROOT:-$HOME/.sandbox-worktrees}/$repo_name"
+sandbox_root="$(sandbox_root_for "$repo_name")"
 vm_config="$sandbox_root/lima-configs/$instance_name.yaml"
-
-# The worktree sits beside the origin repo (see sandbox_worktree_path for why),
-# while the Lima config and integrity manifest stay under sandbox_root. A task
-# spawned before that move still has its worktree at the old
-# "$sandbox_root/worktrees/<instance>" location; keep resuming it there rather
-# than trying to attach a second worktree to a branch that's already checked out.
 worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
-legacy_worktree_path="$sandbox_root/worktrees/$instance_name"
-if [ -e "$legacy_worktree_path" ] && git -C "$repo_root" worktree list --porcelain | grep -qxF "worktree $legacy_worktree_path"; then
-	worktree_path="$legacy_worktree_path"
-fi
 
-worktree_action="$(sandbox_resolve_worktree_action "$repo_root" "$worktree_path" "$instance_name")" || {
-	printf "%spj-sbx-spawn:%s '%s' exists but isn't a registered git worktree of this repo -- pick a different task name or remove it first\n" "$C_RED" "$C_RESET" "$worktree_path" >&2
-	exit 1
-}
+worktree_action="$(sandbox_resolve_worktree_action "$repo_root" "$worktree_path" "$instance_name")" ||
+	sandbox_fail "'$worktree_path' exists but isn't a registered git worktree of this repo -- pick a different task name or remove it first"
 
 mkdir -p "$sandbox_root/lima-configs"
-# pj-sbx-list reads this back: the worktree path isn't derivable from
-# sandbox_root's layout.
+# The other commands read the worktree path back from here.
 printf '%s\n' "$worktree_path" > "$sandbox_root/lima-configs/$instance_name.worktree"
 
 if [ -n "$from_ref" ] && [ "$worktree_action" != create ]; then
@@ -380,9 +270,8 @@ case "$worktree_action" in
 		git -C "$repo_root" worktree add "$worktree_path" "$instance_name"
 		;;
 	*)
-		# Where the new branch starts (see --from in the header). The
-		# default-branch refresh never touches a working tree, and a failed
-		# fetch only costs freshness, never the spawn.
+		# The default-branch refresh never touches a working tree, and a
+		# failed fetch only costs freshness, never the spawn.
 		if [ -n "$from_ref" ]; then
 			start_point="$from_ref"
 			start_desc="'$from_ref' (--from)"
@@ -417,11 +306,8 @@ if [ -n "$with_issues" ] && [ "$worktree_action" != resume ]; then
 	fi
 fi
 
-# If the source repo has a <repo_name>.code-workspace file at its root,
-# copy it into the new worktree (overwriting any copy `git worktree add`
-# already placed there if it happened to be tracked) so VS Code can be
-# opened against the sandboxed worktree directly. No-op, no output, if
-# the source repo has no such file.
+# The repo's <repo_name>.code-workspace, if any, is copied into the worktree so
+# VS Code can open the sandboxed worktree directly.
 workspace_path=""
 if workspace_source="$(sandbox_workspace_source_path "$repo_root")"; then
 	workspace_path="$(sandbox_workspace_write "$workspace_source" "$repo_root" "$worktree_path")"
@@ -434,13 +320,9 @@ if [ -n "$ports_arg" ]; then
 	port_mappings="$(sandbox_allocate_ports "$ports_arg" "$ssh_port")"
 fi
 
-# A directory template's files manifest (issue 012) contributes extra
-# `mode: data` provision entries -- each embedding one host file's content
-# read fresh right now -- rather than a separate placeholder: they're just
-# additional items in the same `provision:` list the template's own
-# provision.yaml (if any) already contributes to, so they're concatenated
-# into one combined file here and passed as sandbox_render_lima_config's
-# existing BASE_TEMPLATE argument, unchanged.
+# A directory template's files manifest becomes extra `mode: data` provision
+# items, each embedding a host file's content read now, appended to the
+# template's own provisioning.
 combined_provision_path="$(mktemp)"
 [ -n "$base_provision_path" ] && cat "$base_provision_path" >> "$combined_provision_path"
 sandbox_base_template_files_provision_yaml "$base_files_manifest_path" >> "$combined_provision_path"
@@ -470,11 +352,8 @@ sandbox_render_lima_config \
 
 rm -f "$combined_provision_path"
 
-# Recorded *before* limactl start, so the baseline is provably from a moment
-# the guest did not exist and therefore could not have influenced. Everything
-# git legitimately writes from inside the sandbox -- objects, refs -- is
-# deliberately outside what this covers; what it covers is the handful of files
-# in there that can make the *host* execute code (see gitdir_guard.sh).
+# Recorded before `limactl start`, so the baseline is from a moment the guest
+# didn't exist and couldn't have influenced.
 gitdir_manifest="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
 sandbox_gitdir_manifest_write "$repo_gitdir" "$gitdir_manifest"
 echo "pj-sbx-spawn: recorded git directory integrity manifest ($(grep -c . "$gitdir_manifest") files) -- check it any time with 'pj-sbx-verify $task_name'"
@@ -501,16 +380,10 @@ ssh_block="$(sandbox_ssh_render_host_block "$instance_name" "$lima_ssh_config")"
 sandbox_ssh_write_entry "$ssh_include_file" "$instance_name" "$ssh_block"
 sandbox_ssh_ensure_include "$ssh_include_file" "$ssh_config_file"
 
-# With --with-creds, capture the host's currently-active `gh` auth token, to
-# forward into the VM below so `gh` and the Copilot CLI (which both accept GH_TOKEN/
-# GITHUB_TOKEN in place of their own login) work without a fresh
-# device-flow login inside the VM -- both otherwise store their real
-# credential in the host's macOS Keychain, which the mounted ~/.config/gh
-# directory above can't carry into a Linux guest (~/.copilot isn't mounted
-# at all -- see lima-template.yaml). Held in a host shell variable only
-# (never written to a file on the host) and piped into the VM over stdin
-# below, so it never appears in `ps` output on either machine, shell
-# history, or the per-task Lima config on disk.
+# Tokens are held only in shell variables and reach the guest on stdin, so
+# they never appear in `ps`, shell history or the Lima config on disk. The gh
+# token is needed because gh and the Copilot CLI keep their real credential in
+# the macOS Keychain, which no mount can carry into a Linux guest.
 gh_token=""
 if [ -z "$with_creds" ]; then
 	echo "pj-sbx-spawn: not forwarding a gh auth token (--with-creds opts in)"
@@ -520,11 +393,7 @@ else
 	echo "pj-sbx-spawn: host 'gh' isn't authenticated -- gh/Copilot CLI will need a fresh login inside the VM"
 fi
 
-# Same idea for Claude Code's long-lived sandbox token (see the header
-# comment above for the one-time `claude setup-token` step): read here on
-# the host, held only in this shell variable, and forwarded alongside the
-# gh token below -- ~/.claude is deliberately not mounted into the VM (see
-# lima-template.yaml), so the guest can no longer read this file itself.
+# Read here because ~/.claude is deliberately not mounted into the VM.
 claude_token=""
 if [ -f "$HOME/.claude/sandbox-oauth-token" ]; then
 	claude_token="$(cat "$HOME/.claude/sandbox-oauth-token")"
@@ -533,54 +402,20 @@ else
 	echo "pj-sbx-spawn: no ~/.claude/sandbox-oauth-token on the host -- Claude Code will need an interactive login inside the VM"
 fi
 
-# Bootstrap this dotfiles repo inside the VM (mounted read-only above) so
-# the guest gets the same zsh aliases/functions as the host, wire up
-# forwarded auth (the gh token captured above, if any, plus Claude Code's
-# long-lived token if the user has opted in -- see the pj-sbx-spawn
-# header/README for the one-time `claude setup-token` step), and make zsh
-# the shell every session actually lands in.
+# The guest bootstrap: dotfiles, forwarded auth, and zsh as the shell.
 #
-# All three of those (env vars, login shell) are account/session-level
-# things that would normally be set via `/etc/environment` (PAM) and
-# `chsh`. Neither actually reaches a real session on this VM: every ssh/
-# limactl-shell connection, including ones from a brand-new terminal, is
-# multiplexed over the single SSH ControlMaster connection Lima opens
-# during boot, long before this script ever runs -- and whatever PAM/
-# passwd read at that original connection time is what every later session
-# over it keeps getting, for the VMs entire life (confirmed directly). So
-# instead of fighting that stale connection, this writes the exports and
-# a bash-to-zsh handoff directly
-# into the guest's own bash login file, which bash re-reads fresh on every
-# single login regardless of what the original connection cached.
+# The token exports and the zsh handoff go in the guest's bash login file, not
+# /etc/environment or chsh: every ssh session reuses the SSH ControlMaster
+# connection Lima opened at boot, which keeps whatever PAM/passwd said then.
+# The login file is re-read on every login.
 #
-# DOTFILES_SANDBOX_GUEST=1 tells install.sh to skip the sandbox/ module (no
-# Lima-inside-Lima); dotfiles-sync-agents still runs normally here, since
-# ~/.claude/~/.copilot are ordinary writable directories in the guest, not
-# read-only mounts -- it renders this repo's skills/subagents straight
-# from the read-only ~/dotfiles mount, same as it would on the host.
+# Plain ssh, not `limactl shell`, which doesn't reliably forward piped stdin.
+# The tokens arrive as assignments prepended to the script
+# (sandbox_guest_auth_preamble), not as arguments or an embedded `read`, which
+# would compete with `sh -s` for the script's own stdin.
 #
-# Runs over plain `ssh` (the Host entry just written above), not
-# `limactl shell` -- confirmed directly that `limactl shell instance --
-# sh -c '...'` does not reliably forward piped stdin to the wrapped
-# command (it appears to swallow it as if typed at an interactive prompt
-# instead), where plain ssh does not have that problem. The gh and Claude
-# tokens reach the script as two shell assignments prepended to its own
-# source on stdin (sandbox_guest_auth_preamble), rather than as positional
-# arguments or via an embedded `read`.
-#
-# Not positional arguments, because ssh does not preserve argument
-# boundaries -- it joins its command argv into one string for the remote
-# login shell to re-split, so an empty argument vanishes and shifts every
-# later one down a slot. The gh token is empty by default, so the
-# Claude token would land in the gh token's slot.
-#
-# Not an embedded `read`, because stdin here is the script's own source
-# (`sh -s` reads its script from stdin), and mixing a script's source with
-# a `read` command's input on one stream is unreliable (confirmed
-# directly: a shell reading a piped script does not necessarily do so
-# strictly line-by-line, so an embedded `read` can end up consuming bytes
-# the interpreter itself still needed). Assignments in the source have
-# neither problem.
+# DOTFILES_SANDBOX_GUEST=1 makes the dotfiles installer skip the sandbox module
+# (no Lima inside Lima).
 echo "pj-sbx-spawn: bootstrapping dotfiles and forwarded auth inside the VM..."
 {
 	sandbox_guest_auth_preamble "$gh_token" "$claude_token"
@@ -594,47 +429,24 @@ echo "pj-sbx-spawn: bootstrapping dotfiles and forwarded auth inside the VM..."
 	DOTFILES_SANDBOX_GUEST=1 "$HOME/dotfiles/install.sh"
 	sudo chsh -s "$(command -v zsh)" "$(whoami)"
 
-	# Registers Atlassian's official remote MCP server (Jira/Confluence) so
-	# Claude Code inside the VM can see it -- but only registers it, doesn't
-	# authenticate it. The claude.ai account-level Atlassian connector (what
-	# an interactively-logged-in `claude` session sees automatically) is
-	# documented to never load when CLAUDE_CODE_OAUTH_TOKEN is the active
-	# credential ("can only make model requests" -- code.claude.com/docs/en/
-	# authentication), so that connector can't be forwarded the way the
-	# oauth token above is. Its OAuth token also isn't a portable string like
-	# CLAUDE_CODE_OAUTH_TOKEN -- it lands in a local credentials file/keychain
-	# entry -- so unlike the tokens above, this needs a one-time interactive
-	# login per spawned VM: run `claude mcp login atlassian --no-browser`
-	# over `ssh -t <task-name>`, open the printed URL on this Mac, and paste
-	# the resulting redirect URL back at the VM's prompt. `--scope user`
-	# keeps this registration available across every project/worktree the
-	# guest user touches, rather than just the current one.
+	# Registers (doesn't authenticate) Atlassian's remote MCP server. The
+	# claude.ai account connector never loads under CLAUDE_CODE_OAUTH_TOKEN,
+	# and its OAuth token isn't portable, so each VM needs a one-time
+	# `claude mcp login atlassian --no-browser` (spawn prints how).
 	if command -v claude >/dev/null 2>&1 && ! claude mcp list 2>/dev/null | grep -q '^atlassian'; then
 		claude mcp add --transport http atlassian https://mcp.atlassian.com/v1/mcp/authv2 --scope user
 	fi
 
-	# A marker the guest-side hooks key off to know they're inside a sandbox
-	# and can therefore enforce the strict rules (no writes outside
-	# /workspace, no push, no sudo) that would be intolerable on a host
-	# machine. Deliberately not a security control -- anything with root in
-	# here can remove it, which is exactly why the real check
-	# (gitdir_guard.sh) runs on the host instead. It's a mode switch, and it
-	# needs to be one a hook can read with a single `[ -f ]`.
+	# Tells guest-side hooks they're in a sandbox and may enforce strict
+	# rules. A mode switch, not a security control: root in here can remove
+	# it, which is why the real check (gitdir_guard.sh) runs on the host.
 	printf 'pj-sbx-spawn sandbox guest\n' | sudo tee /etc/pj-sandbox >/dev/null
 
-	# Guest-side git hardening. Neither of these is the real boundary -- the
-	# guest has passwordless sudo and can undo both -- so they sit alongside
-	# the host-side manifest check (gitdir_guard.sh), which it cannot. What
-	# they do buy is that an *accidental* path to host code execution stops
-	# being one click wide:
-	#
-	#   core.hooksPath      -> an empty directory, so guest git never executes
-	#                          a hook. Note a repo-level config setting still
-	#                          wins over this global one; that's exactly the
-	#                          change the host-side manifest is watching for.
-	#   protocol.ext.allow  -> never, so an `ext::<command>` remote url (a
-	#                          plain command-execution primitive dressed as a
-	#                          transport) can't be fetched from.
+	# Guest-side git hardening against an *accidental* path to host code
+	# execution; the guest can undo both, so the host-side manifest is the
+	# real boundary. An empty hooksPath means guest git never runs a hook
+	# (a repo-level setting still wins, which the manifest watches for), and
+	# ext:: remote urls are a command-execution primitive.
 	mkdir -p "$HOME/.config/git/empty-hooks"
 	git config --global core.hooksPath "$HOME/.config/git/empty-hooks"
 	git config --global protocol.ext.allow never
@@ -653,22 +465,10 @@ echo "pj-sbx-spawn: bootstrapping dotfiles and forwarded auth inside the VM..."
 		fi
 	fi
 
-	# Seed onboarding/disclaimer state directly into Claude Code's own
-	# config so `claude --bg ... --dangerously-skip-permissions` works
-	# headlessly with zero manual intervention on a fresh VM. Without this,
-	# CLAUDE_CODE_OAUTH_TOKEN alone does not skip the first-run onboarding
-	# wizard on a brand-new VM -- launching interactively goes theme picker
-	# -> "Select login method" -> a dead-end browser OAuth prompt
-	# headlessly, never even reaching the actual bypass-permissions
-	# disclaimer. Separately, even reaching and accepting that disclaimer
-	# interactively once didn't reliably persist to ~/.claude.json on a
-	# later launch (confirmed directly against two spawned sandboxes).
-	# `bypassPermissionsModeAccepted` is the exact field name `claude --bg`'s
-	# disclaimer check reads (found via `strings` on the installed binary
-	# near its "requires accepting the disclaimer" error text) --
-	# `hasCompletedOnboarding` additionally skips the wizard outright.
-	# Setting both directly makes headless dispatch work immediately, no
-	# interactive step needed at all.
+	# CLAUDE_CODE_OAUTH_TOKEN alone doesn't skip Claude Code's first-run
+	# onboarding, and an interactively accepted bypass-permissions disclaimer
+	# doesn't reliably persist. Seeding both fields lets `claude --bg ...
+	# --dangerously-skip-permissions` run headlessly on a fresh VM.
 	claude_version="$(claude --version 2>/dev/null | awk '{print $1}')"
 	python3 -c '
 import json, os, sys
@@ -678,18 +478,9 @@ d.update(hasCompletedOnboarding=True, lastOnboardingVersion=sys.argv[1], bypassP
 json.dump(d, open(path, "w"), indent=2)
 ' "$claude_version"
 
-	# Guarded by PJSANDBOX_ZSH_HANDED_OFF (exported right before the exec, so
-	# every descendant process inherits it) rather than just `-z
-	# "$ZSH_VERSION"` -- Claude Code's own Bash tool sources this same
-	# profile to initialize each shell it spawns inside the VM (confirmed:
-	# its tool description says exactly this), and without the marker, every
-	# one of those child bash processes would re-trigger `exec zsh -l` and
-	# hang waiting on a real terminal it doesn't have (confirmed directly:
-	# this is what "Bash is stalling" inside a spawned VM turned out to be).
-	# The marker makes the handoff fire exactly once, for the genuine
-	# top-level interactive SSH login -- every child process of that login
-	# (including `claude` and everything its Bash tool spawns) inherits the
-	# marker and skips the exec, running as plain bash instead.
+	# The handoff is guarded by an inherited marker, not just $ZSH_VERSION:
+	# Claude Code's Bash tool sources this profile for every shell it spawns,
+	# and each would otherwise exec a terminal-less `zsh -l` and hang.
 	if command -v zsh >/dev/null 2>&1 && ! grep -qF "pj-sbx-spawn: hand off to zsh" "$bash_login_file" 2>/dev/null; then
 		printf '\n# pj-sbx-spawn: hand off to zsh explicitly here, since chsh alone\n# never applies to this stale-ControlMaster VM session. Guarded by an\n# inherited marker, not just $ZSH_VERSION, so tools that source this same\n# profile to init a child shell (e.g. Claude Code'"'"'s own Bash tool) don'"'"'t\n# get hijacked into a terminal-less interactive zsh and hang.\nif [ -z "$ZSH_VERSION" ] && [ -z "$PJSANDBOX_ZSH_HANDED_OFF" ] && command -v zsh >/dev/null 2>&1; then\n\texport PJSANDBOX_ZSH_HANDED_OFF=1\n\texec zsh -l\nfi\n' >> "$bash_login_file"
 	fi
@@ -697,18 +488,10 @@ json.dump(d, open(path, "w"), indent=2)
 } | ssh "$instance_name" sh -s
 unset gh_token claude_token
 
-# --post-create (issue 014, see issues/prd-post-create.md) runs in its own
-# SSH step immediately after the guest bootstrap above, so it can rely on
-# the same dotfiles/forwarded-auth/zsh environment a real interactive
-# session already has. Only for "create"/"attach" -- a "resume"d worktree
-# already has whatever an earlier --post-create run installed on disk.
-# Piped over stdin as a `sh -s` script rather than embedded in the ssh
-# command line, so the resolved content (script file or inline command,
-# either of which may itself contain quotes/`$`/etc.) never needs
-# host-side shell-escaping. Left un-caught by any `if`/`||` here so `set
-# -eu` propagates a non-zero exit straight out of this script -- matching
-# the PRD's "no automatic rollback" decision: the branch/worktree/VM
-# already created are left in place for manual diagnosis.
+# --post-create runs after the bootstrap, so it gets the same environment an
+# interactive session has. Piped as a script on stdin so its content needs no
+# host-side escaping. Not wrapped in `if`/`||`, so a failure exits spawn via
+# set -e with nothing rolled back.
 if [ -n "$post_create_value" ] && { [ "$worktree_action" = "create" ] || [ "$worktree_action" = "attach" ]; }; then
 	post_create_content="$(sandbox_post_create_resolve "$post_create_value" "$repo_root" || true)"
 	echo "pj-sbx-spawn: running --post-create in the VM..."

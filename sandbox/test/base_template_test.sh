@@ -1,9 +1,8 @@
 #!/bin/bash
 # base_template_test.sh
 #
-# Plain-shell unit tests for sandbox/lib/base_template.sh (`--base <name>`
-# resolution for `pj-sbx-spawn`, issue 003). No test framework dependency,
-# same minimal assert style as task_test.sh/list_test.sh.
+# Plain-shell unit tests for sandbox/lib/base_template.sh (`--template <name>`
+# resolution for `pj-sbx-spawn`).
 
 set -euo pipefail
 
@@ -28,7 +27,7 @@ assert_eq() {
 	fi
 }
 
-# --- fixture templates dirs (checked-in + local, issue 009) ---
+# --- fixture templates dirs (checked-in + local) ---
 
 templates_dir="$(mktemp -d)"
 local_templates_dir="$(mktemp -d)"
@@ -37,7 +36,7 @@ touch "$templates_dir/python3.12" "$templates_dir/none"
 # --- valid name resolves from the checked-in dir ---
 
 assert_eq "$templates_dir/python3.12" "$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" python3.12)" \
-	"sandbox_base_template_path resolves a valid --base name to its template file path"
+	"sandbox_base_template_path resolves a valid template name to its template file path"
 
 assert_eq "$templates_dir/none" "$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" none)" \
 	"sandbox_base_template_path resolves the 'none' template"
@@ -105,7 +104,7 @@ done
 touch "$local_templates_dir/webtools"
 
 assert_eq "$local_templates_dir/webtools" "$(sandbox_base_template_path "$templates_dir" "$local_templates_dir" webtools)" \
-	"sandbox_base_template_path resolves a local-only --base name"
+	"sandbox_base_template_path resolves a local-only template name"
 
 # --- a name in both dirs resolves to the local one ("local wins") ---
 
@@ -130,7 +129,7 @@ assert_eq "$templates_dir/none" "$(sandbox_base_template_path "$templates_dir" "
 
 rm -rf "$templates_dir" "$local_templates_dir"
 
-# --- sandbox_base_template_list (issue 004; merge behavior added issue 009) ---
+# --- sandbox_base_template_list ---
 
 list_templates_dir="$(mktemp -d)"
 list_local_dir="$(mktemp -d)"
@@ -213,8 +212,7 @@ rm -rf "$list_templates_dir" "$list_local_dir"
 # --- sandbox_base_template_names_block ---
 #
 # Shared "Available --template names:" header + indented list that --help and
-# every --base-related usage/error message in pj-sbx-spawn now print
-# together, so the formatting/coloring only needs describing once here.
+# every template usage/error message in pj-sbx-spawn print.
 
 names_block_dir="$(mktemp -d)"
 names_block_local_dir="$(mktemp -d)"
@@ -266,7 +264,7 @@ fi
 
 rm -rf "$template_file_dir"
 
-# --- directory-shaped --base templates (issue 010) ---
+# --- directory-shaped templates ---
 
 dir_templates_dir="$(mktemp -d)"
 dir_local_dir="$(mktemp -d)"
@@ -276,7 +274,7 @@ dir_local_dir="$(mktemp -d)"
 mkdir "$dir_templates_dir/dirtemplate"
 
 assert_eq "$dir_templates_dir/dirtemplate" "$(sandbox_base_template_path "$dir_templates_dir" "$dir_local_dir" dirtemplate)" \
-	"sandbox_base_template_path resolves a directory-shaped --base name"
+	"sandbox_base_template_path resolves a directory-shaped template name"
 
 # --- sandbox_base_template_list includes a directory-shaped name, same as a file ---
 
@@ -318,7 +316,7 @@ dir_without_mounts="$(mktemp -d)"
 assert_eq "" "$(sandbox_base_template_mounts_path "$dir_without_mounts")" \
 	"sandbox_base_template_mounts_path prints nothing for a directory template with no mounts.yaml"
 
-# --- sandbox_base_template_port_forwards_path (issue 013) ---
+# --- sandbox_base_template_port_forwards_path ---
 
 assert_eq "" "$(sandbox_base_template_port_forwards_path "$flat_file_template")" \
 	"sandbox_base_template_port_forwards_path prints nothing for a flat-file template (no port-forwards capability)"
@@ -336,10 +334,9 @@ assert_eq "" "$(sandbox_base_template_port_forwards_path "$dir_without_port_forw
 
 rm -rf "$dir_templates_dir" "$dir_local_dir" "$flat_file_template" "$dir_with_provision" "$dir_without_provision" "$dir_with_mounts" "$dir_without_mounts" "$dir_with_port_forwards" "$dir_without_port_forwards"
 
-# --- sandbox_base_template_files_path / sandbox_base_template_files_provision_yaml (issue 012) ---
+# --- sandbox_base_template_files_path / sandbox_base_template_files_provision_yaml ---
 #
-# Lima's `mounts:` only accepts directories (confirmed against a real
-# `limactl start` failure spawning issue 011's webtools template), and its
+# Lima's `mounts:` only accepts directories, and its
 # only per-file provisioning primitive (`mode: data`) reads its source once
 # at render time, never live -- so an individual host file can't be
 # live-mounted the way mounts.yaml's directories can. `files` is a plain
@@ -448,7 +445,7 @@ esac
 rm -f "$flat_file_template_files" "$dir_with_files/files" "$host_file_one" "$host_file_two" "$manifest_one_pair" "$manifest_two_pairs"
 rm -rf "$dir_with_files" "$dir_without_files"
 
-# --- the real template set (issue 003) ---
+# --- the real template set ---
 
 real_templates_dir="$SANDBOX_DIR/templates"
 

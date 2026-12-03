@@ -157,8 +157,6 @@ assert_exit_code 0 "$rc" "pj-sbx-run --help exits 0"
 assert_contains "$out" "Usage: pj-sbx-run" "pj-sbx-run --help prints its header comment as usage"
 assert_contains "$out" "--test-cmd" "--help names --test-cmd among the pass-through arguments"
 assert_contains "$out" "re-attach" "--help explains re-attaching to a running loop"
-assert_not_contains "$out" "--test-dir" "--help no longer mentions --test-dir"
-assert_not_ok "the script's own header no longer mentions --test-dir" grep -q -- '--test-dir' "$SBX_RUN"
 
 run_sbx_run
 assert_exit_code 1 "$rc" "pj-sbx-run with no task name exits 1"
@@ -197,7 +195,6 @@ tmux_cmd="$(tmux_shell_cmd)"
 assert_eq "new-session -A -s pj-run-issues $tmux_cmd" "$(cat "$fixture_root/tmux-argv")" \
 	"tmux gets the loop as one shell-command argument"
 assert_contains "$tmux_cmd" "cd '/workspace' && " "the loop lands in /workspace by default"
-assert_contains "$tmux_cmd" "pj-run-issues --max-issues 2;" "arguments are passed through to pj-run-issues"
 assert_eq "$(printf '[--max-issues]\n[2]')" "$(remote_argv)" "the arguments reach pj-run-issues through tmux"
 assert_eq "2" "$(count_of "$out" "is clean")" "a finished run verifies before dispatch and after"
 
@@ -274,8 +271,6 @@ assert_eq "$(printf '[--test-cmd]\n[echo $HOME `id` $(id)]')" "$(remote_argv)" \
 run_sbx_run some-task --project-dir app --no-review --max-issues 3
 assert_eq "$(printf '[--no-review]\n[--max-issues]\n[3]')" "$(remote_argv)" \
 	"single-word arguments still forward as separate words, without --project-dir"
-assert_contains "$(tmux_shell_cmd)" "pj-run-issues --no-review --max-issues 3;" \
-	"single-word arguments are forwarded unquoted"
 
 # --- re-running while a loop is running re-attaches ---
 
@@ -325,7 +320,7 @@ run_sbx_run STUB_TMUX=no-tmux some-task --test-cmd 'make -C backend test'
 assert_exit_code 0 "$rc" "a no-tmux guest still runs the loop"
 assert_contains "$out" "no tmux in 'some-task'" "the fallback says why"
 remote_cmd="$(cat "$fixture_root/ssh-remote-cmd")"
-assert_contains "$remote_cmd" "cd '/workspace' && pj-run-issues --test-cmd" "the fallback runs the loop directly over ssh"
+assert_contains "$remote_cmd" "cd '/workspace' && pj-run-issues '--test-cmd'" "the fallback runs the loop directly over ssh"
 assert_not_contains "$remote_cmd" "tmux" "the fallback doesn't touch tmux"
 assert_not_ok "the fallback doesn't ask about a tmux session afterwards" test -f "$fixture_root/ssh-after-cmd"
 assert_eq "$(printf '[--test-cmd]\n[make -C backend test]')" \

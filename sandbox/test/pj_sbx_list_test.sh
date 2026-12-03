@@ -1,7 +1,7 @@
 #!/bin/bash
 # pj_sbx_list_test.sh
 #
-# Plain-shell tests for bin/pj-sbx-list's `--help`/`-h` (issue 007): must
+# Plain-shell tests for bin/pj-sbx-list's `--help`/`-h`: must
 # print the script's own header comment as usage and exit 0 without
 # performing its normal listing (no `sandbox_list_entries` output, no "no
 # sandboxes found"), regardless of whether any sandboxes exist under

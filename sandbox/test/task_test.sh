@@ -1,9 +1,8 @@
 #!/bin/bash
 # task_test.sh
 #
-# Plain-shell unit tests for sandbox/lib/task.sh (task-name slugifying and
-# SSH port allocation). No test framework dependency (bats isn't installed
-# or declared anywhere in this repo) -- just a minimal assert helper.
+# Plain-shell unit tests for sandbox/lib/task.sh: task-name slugifying, port
+# allocation and Lima config rendering.
 
 set -euo pipefail
 
@@ -12,6 +11,7 @@ TEST_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 SANDBOX_DIR="$(cd -P "$TEST_DIR/.." && pwd)"
 
 . "$SANDBOX_DIR/lib/task.sh"
+. "$SANDBOX_DIR/lib/vm.sh"
 
 failures=0
 
@@ -82,7 +82,7 @@ assert_eq "$((SANDBOX_SSH_PORT_MIN + 2))" "$with_sandboxes_port" "sandbox_alloca
 
 unset -f limactl
 
-# --- sandbox_allocate_ports (issue 005; guest-port-first scan added later) ---
+# --- sandbox_allocate_ports ---
 
 # Stub `sandbox_host_port_free` the same way `limactl` is stubbed above:
 # shell functions are looked up before PATH, so this shadows the real
@@ -104,8 +104,7 @@ assert_eq "8000:8000
 	"sandbox_allocate_ports maps each guest port to that same host port when nothing claims it"
 
 # Another running sandbox's SSH port *and* an existing port forward
-# (config.portForwards[].hostPort -- confirmed against Lima's real
-# limatype.Instance/PortForward JSON field names) must both be skipped.
+# (config.portForwards[].hostPort) must both be skipped.
 limactl() {
 	cat <<-EOF
 	{"name":"task-a","status":"Running","sshLocalPort":$SANDBOX_SSH_PORT_MIN,"config":{"portForwards":[{"guestPort":8000,"hostPort":8000}]}}
@@ -154,7 +153,7 @@ else
 fi
 
 # Simulates two sandboxes spawned "at the same time" both requesting the
-# same guest port (issue 005 acceptance criterion 4): once the first
+# same guest port: once the first
 # spawn's VM is up (so its forward shows up in `limactl list --json`), a
 # second, independent sandbox_allocate_ports call for the same guest port
 # must land on a different host port -- no collision.
@@ -195,7 +194,7 @@ fi
 
 unset -f limactl sandbox_host_port_free
 
-# --- sandbox_port_forwards_yaml (issue 005) ---
+# --- sandbox_port_forwards_yaml ---
 
 empty_forwards_yaml="$(sandbox_port_forwards_yaml "")"
 assert_eq "" "$empty_forwards_yaml" "sandbox_port_forwards_yaml prints nothing for empty input"
@@ -209,7 +208,7 @@ assert_eq "portForwards:
   hostPort: 60101" "$forwards_yaml" \
 	"sandbox_port_forwards_yaml renders a portForwards YAML block, one list item per mapping"
 
-# --- sandbox_port_forwards_yaml: template-contributed static fragment (issue 013) ---
+# --- sandbox_port_forwards_yaml: template-contributed static fragment ---
 #
 # A directory template's port_forwards.yaml (e.g. an `ignore: true` rule
 # suppressing Lima's own built-in "forward every guest port on 127.0.0.1"
@@ -345,7 +344,7 @@ assert_eq 'a\&b\|c\\d' "$(sandbox_sed_replacement_escape 'a&b|c\d')" \
 
 rm -f "$fixture_template" "$fixture_template_dotfiles" "$fixture_template_gitdir" "$fixture_template_all_paths"
 
-# --- sandbox_render_lima_config: --base template provisioning (issue 003) ---
+# --- sandbox_render_lima_config: template provisioning ---
 
 fixture_template_base="$(mktemp)"
 cat > "$fixture_template_base" <<-'EOF'
@@ -366,8 +365,8 @@ cat > "$fixture_base_template" <<-'EOF'
 rendered_with_base="$(sandbox_render_lima_config "$fixture_template_base" 60099 /tmp/some-worktree '' '' '' "$fixture_base_template")"
 
 case "$rendered_with_base" in
-*FIXTURE_BASE_TEMPLATE_CONTENT*) echo "PASS: sandbox_render_lima_config splices the selected --base template's provisioning into the output" ;;
-*) echo "FAIL: sandbox_render_lima_config splices the selected --base template's provisioning into the output"; failures=$((failures + 1)) ;;
+*FIXTURE_BASE_TEMPLATE_CONTENT*) echo "PASS: sandbox_render_lima_config splices the selected template's provisioning into the output" ;;
+*) echo "FAIL: sandbox_render_lima_config splices the selected template's provisioning into the output"; failures=$((failures + 1)) ;;
 esac
 
 case "$rendered_with_base" in
@@ -392,7 +391,7 @@ assert_eq "provision:
 
 rm -f "$fixture_template_base" "$fixture_base_template" "$fixture_base_template_empty"
 
-# --- sandbox_render_lima_config: --ports port-forward splicing (issue 005) ---
+# --- sandbox_render_lima_config: --ports port-forward splicing ---
 
 fixture_template_ports="$(mktemp)"
 cat > "$fixture_template_ports" <<-'EOF'
@@ -432,9 +431,9 @@ assert_eq "ssh:
 
 
 mounts: []" "$rendered_without_ports" \
-	"sandbox_render_lima_config with no --ports mapping yields the same output as before issue 005"
+	"sandbox_render_lima_config with no --ports mapping just drops the placeholder line"
 
-# --- sandbox_render_lima_config: a directory template's port_forwards.yaml (issue 013) ---
+# --- sandbox_render_lima_config: a directory template's port_forwards.yaml ---
 
 fixture_port_forwards_fragment="$(mktemp)"
 cat > "$fixture_port_forwards_fragment" <<-'EOF'
@@ -472,28 +471,33 @@ print('OK')
 
 rm -f "$fixture_port_forwards_fragment" "$fixture_template_ports"
 
-if grep -qF '__SANDBOX_PORT_FORWARDS__' "$SANDBOX_DIR/lima-template.yaml"; then
-	echo "PASS: lima-template.yaml contains the __SANDBOX_PORT_FORWARDS__ placeholder (issue 005)"
-else
-	echo "FAIL: lima-template.yaml contains the __SANDBOX_PORT_FORWARDS__ placeholder (issue 005)"
+# --- the real lima-template.yaml splices every fragment in ---
+
+real_provision="$(mktemp)"
+printf -- '- mode: system\n  script: echo REAL_TEMPLATE_PROVISION\n' > "$real_provision"
+real_mounts="$(mktemp)"
+printf -- '- location: "/real-template-mount"\n  writable: false\n' > "$real_mounts"
+rendered_real="$(sandbox_render_lima_config "$SANDBOX_DIR/lima-template.yaml" 60099 /tmp/some-worktree '' \
+	/tmp/dotfiles /tmp/repo/.git "$real_provision" "8000:60100" "$real_mounts" '' yes)"
+rm -f "$real_provision" "$real_mounts"
+
+if printf '%s\n' "$rendered_real" | grep -v '^ *#' | grep -q '__SANDBOX_'; then
+	echo "FAIL: rendering lima-template.yaml leaves no __SANDBOX_ placeholder behind"
 	failures=$((failures + 1))
+else
+	echo "PASS: rendering lima-template.yaml leaves no __SANDBOX_ placeholder behind"
 fi
 
-if grep -qF '__SANDBOX_BASE_PROVISION__' "$SANDBOX_DIR/lima-template.yaml"; then
-	echo "PASS: lima-template.yaml contains the __SANDBOX_BASE_PROVISION__ placeholder (issue 003)"
-else
-	echo "FAIL: lima-template.yaml contains the __SANDBOX_BASE_PROVISION__ placeholder (issue 003)"
-	failures=$((failures + 1))
-fi
+printf '%s\n' "$rendered_real" | python3 -c "
+import sys, yaml
+d = yaml.safe_load(sys.stdin)
+assert any('REAL_TEMPLATE_PROVISION' in item.get('script', '') for item in d['provision']), d['provision']
+assert any(m['location'] == '/real-template-mount' for m in d['mounts']), d['mounts']
+assert {'guestPort': 8000, 'hostPort': 60100} in d['portForwards'], d['portForwards']
+" && echo "PASS: lima-template.yaml takes the template's provisioning, mounts and --ports forwards into its own lists" \
+	|| { echo "FAIL: lima-template.yaml takes the template's provisioning, mounts and --ports forwards into its own lists"; failures=$((failures + 1)); }
 
-if grep -qF '__SANDBOX_BASE_MOUNTS__' "$SANDBOX_DIR/lima-template.yaml"; then
-	echo "PASS: lima-template.yaml contains the __SANDBOX_BASE_MOUNTS__ placeholder (issue 010)"
-else
-	echo "FAIL: lima-template.yaml contains the __SANDBOX_BASE_MOUNTS__ placeholder (issue 010)"
-	failures=$((failures + 1))
-fi
-
-# --- sandbox_render_lima_config: directory-shaped --base templates' extra mounts (issue 010) ---
+# --- sandbox_render_lima_config: directory templates' extra mounts ---
 
 . "$SANDBOX_DIR/lib/base_template.sh"
 
@@ -612,7 +616,7 @@ esac
 
 rm -rf "$fixture_template_dir_base" "$dir_template_provision_only" "$dir_template_both" "$dir_template_mounts_only"
 
-# --- a directory template's files manifest combines with its own provision.yaml (issue 012) ---
+# --- a directory template's files manifest combines with its own provision.yaml ---
 #
 # No lima-template.yaml/sandbox_render_lima_config change needed for this:
 # a `mode: data` entry is just another item in the same `provision:` list
@@ -681,7 +685,7 @@ print('OK')
 rm -f "$fixture_template_provision_only" "$host_file_for_render_test" "$combined_provision_file" "$rendered_with_files_yaml_file"
 rm -rf "$dir_template_with_files"
 
-# --- credential mounts in the real base template (issue 004) ---
+# --- credential mounts in the real base template ---
 
 template_file="$SANDBOX_DIR/lima-template.yaml"
 
@@ -725,7 +729,7 @@ fi
 # Exactly two mounts may be writable: the worktree itself, and the repo's
 # real git directory (needed for any git command inside the worktree to
 # work at all -- a linked worktree's `.git` file points at an absolute
-# host path inside it; see sandbox_render_lima_config's doc comment).
+# host path inside it).
 # Every other mount must be explicitly read-only.
 writable_true_count="$(grep -c 'writable: true' "$template_file")"
 assert_eq "2" "$writable_true_count" "lima-template.yaml has exactly two writable:true mounts (the worktree and the repo git directory)"
