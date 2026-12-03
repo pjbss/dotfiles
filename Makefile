@@ -9,7 +9,7 @@
 # wrappers, so the scripts stay runnable directly (and testable) without make.
 
 .DEFAULT_GOAL := help
-.PHONY: help test lint install sync
+.PHONY: help test lint install sync test-install
 
 help: ## Show this help
 	@grep -E '^[a-z][a-zA-Z0-9_-]*:.*## ' $(MAKEFILE_LIST) | \
@@ -17,6 +17,9 @@ help: ## Show this help
 
 test: ## Run every *_test.sh (optionally: make test PATTERN=ssh)
 	@test/run.sh $(PATTERN)
+
+test-install: ## Install into a throwaway Docker container and check the result (needs Docker)
+	@bin/dotfiles-test-install --check
 
 lint: ## Syntax-check every shell source (plus shellcheck, if installed)
 	@test/lint.sh

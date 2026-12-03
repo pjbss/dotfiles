@@ -75,7 +75,15 @@ fixtures in a `mktemp` directory, never at a fixed path or in the repo.
 
 Separately, `dotfiles-test-install` builds a throwaway Docker container and
 runs `install.sh` inside it twice against a `$HOME` that only exists in the
-container -- never test install.sh against your real home directory.
+container -- never test install.sh against your real home directory. On its
+own it then drops into a shell there to look around; `make test-install`
+(`dotfiles-test-install --check`) runs with no terminal instead and asserts on
+the result -- both runs exit 0, the second makes no new backups, the symlinks,
+git includes and `alias.up` are in place, `zsh -ic exit` and `vim -es` start
+cleanly, and the agent skills and `~/.claude/settings.json` hooks are rendered
+-- exiting non-zero if any check fails. It needs Docker running (here, `colima
+start`) and network inside the container (apt packages, the vim plugin
+submodules), so it isn't part of `make test`.
 
 ## zsh
 

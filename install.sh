@@ -89,6 +89,8 @@ install_failures=""
 
 # external tools required by dotfiles modules
 ensure_installed fzf fzf || install_failures="$install_failures fzf"
+# bin/dotfiles-sync-agents merges ~/.claude/settings.json with python3.
+ensure_installed python3 python3 || install_failures="$install_failures python3"
 
 for sub_dir in "$DOTFILES_HOME"/*/; do
 	module_name="$(basename "$sub_dir")"

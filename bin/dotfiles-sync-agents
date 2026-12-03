@@ -258,6 +258,11 @@ sync_settings() {
 		return 0
 	fi
 
+	if ! command -v python3 >/dev/null 2>&1; then
+		echo "dotfiles-sync-agents: python3 not found on PATH -- needed to merge hooks into $CLAUDE_SETTINGS_DST (install.sh installs it)" >&2
+		return 1
+	fi
+
 	mkdir -p "$(dirname "$CLAUDE_SETTINGS_DST")"
 
 	# Named here rather than in the Python so the settings backup follows the

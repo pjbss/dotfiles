@@ -1,16 +1,28 @@
 #!/bin/zsh
-# dotfiles-test-install
+# dotfiles-test-install [--check]
 #
 # Builds a throwaway Docker sandbox and runs this repo's install.sh inside
 # it, against a sandbox user's $HOME that lives only in the container --
 # never the real machine's home directory. install.sh is run twice (to
-# check idempotency), then the sandbox drops into an interactive zsh shell
-# so the result (symlinks, prompt segments, aliases, etc.) can be validated
-# by hand, safely.
+# check idempotency), then:
+#
+#   (default)  the sandbox drops into an interactive zsh shell so the result
+#              (symlinks, prompt segments, aliases, etc.) can be validated by
+#              hand, safely.
+#   --check    no terminal: docker/test-install/check.sh asserts on the
+#              result (both runs exit 0, the second makes no new backups,
+#              symlinks, git includes and aliases, zsh and vim start cleanly,
+#              agent skills and settings rendered) and this exits non-zero if
+#              any check fails. Usable from an agent or automation; also
+#              `make test-install`.
 #
 # The repo is bind-mounted read-only into the container, so nothing this
-# script runs can modify the working tree on the host. Requires Docker
-# (Docker Desktop, Rancher Desktop, OrbStack, etc. all work).
+# script runs can modify the working tree on the host. When this checkout is
+# a git worktree, the main checkout's .git is mounted read-only too, so the
+# container can clone a real repository for its writable copy (see
+# docker/test-install/entrypoint.sh). Requires Docker (Docker Desktop, Colima,
+# Rancher Desktop, OrbStack, etc. all work) and network access inside the
+# container (apt packages and vim plugin submodules).
 
 SOURCE="${(%):-%x}"
 while [ -h "$SOURCE" ]; do SOURCE="$(readlink "$SOURCE")"; done
@@ -19,15 +31,53 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 
 IMAGE_NAME="dotfiles-test-install"
 
+mode=""
+case "${1:-}" in
+	"") ;;
+	--check) mode="--check" ;;
+	--help | -h)
+		sed -n '2,/^$/p' "$SOURCE" | sed 's/^# \{0,1\}//'
+		exit 0
+		;;
+	*)
+		echo "dotfiles-test-install: unknown argument '$1' (usage: dotfiles-test-install [--check])" >&2
+		exit 2
+		;;
+esac
+
 if ! command -v docker >/dev/null 2>&1; then
-	echo "dotfiles-test-install: docker not found on PATH -- install Docker Desktop, Rancher Desktop, or OrbStack first" >&2
+	echo "dotfiles-test-install: docker not found on PATH -- install Docker Desktop, Colima, Rancher Desktop, or OrbStack first" >&2
 	exit 1
 fi
 
+if ! docker info >/dev/null 2>&1; then
+	echo "dotfiles-test-install: the Docker daemon isn't reachable -- start it first (e.g. 'colima start')" >&2
+	exit 1
+fi
+
+mounts=(-v "$DOTFILES_HOME:/dotfiles-src:ro")
+
+# In a git worktree, .git is a file naming a gitdir under the main checkout's
+# .git. Mount that common dir at the same path so the container can read it.
+git_common_dir="$(git -C "$DOTFILES_HOME" rev-parse --git-common-dir 2>/dev/null)"
+if [ -n "$git_common_dir" ] && [ -f "$DOTFILES_HOME/.git" ]; then
+	git_common_dir="$(cd -P "$DOTFILES_HOME" && cd -P "$git_common_dir" && pwd)"
+	# Braced: in zsh, "$var:r" is the strip-extension modifier, not ":ro".
+	mounts+=(-v "${git_common_dir}:${git_common_dir}:ro")
+fi
+
 echo "dotfiles-test-install: building sandbox image..."
-docker build -t "$IMAGE_NAME" "$DOTFILES_HOME/docker/test-install"
+if [ -n "$mode" ]; then
+	docker build -q -t "$IMAGE_NAME" "$DOTFILES_HOME/docker/test-install" >/dev/null || exit 1
+else
+	docker build -t "$IMAGE_NAME" "$DOTFILES_HOME/docker/test-install" || exit 1
+fi
+
+if [ -n "$mode" ]; then
+	echo "dotfiles-test-install: running checks (repo mounted read-only; \$HOME lives only inside the container)..."
+	docker run --rm "${mounts[@]}" "$IMAGE_NAME" --check
+	exit $?
+fi
 
 echo "dotfiles-test-install: starting sandbox (repo mounted read-only; \$HOME lives only inside the container)..."
-docker run --rm -it \
-	-v "$DOTFILES_HOME:/dotfiles-src:ro" \
-	"$IMAGE_NAME"
+docker run --rm -it "${mounts[@]}" "$IMAGE_NAME"

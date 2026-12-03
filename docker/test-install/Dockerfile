@@ -19,6 +19,7 @@ RUN useradd --create-home --shell /bin/zsh tester \
 	&& chmod 0440 /etc/sudoers.d/tester
 
 COPY entrypoint.sh /usr/local/bin/dotfiles-test-entrypoint
-RUN chmod +x /usr/local/bin/dotfiles-test-entrypoint
+COPY check.sh /usr/local/bin/dotfiles-test-check
+RUN chmod +x /usr/local/bin/dotfiles-test-entrypoint /usr/local/bin/dotfiles-test-check
 
 ENTRYPOINT ["/usr/local/bin/dotfiles-test-entrypoint"]
