@@ -1,5 +1,0 @@
-# jetbrains profile: nothing to broker (the IDE is licensed on the client),
-# so no placeholders. Tools started from a login shell are pointed at the
-# system bundle, which update-ca-certificates rebuilds with the proxy CA the
-# bootstrap installs (curl and wget read it by default anyway).
-SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt

@@ -9,7 +9,7 @@
 # issue tracking files
 issues/*
 
-# Python bytecode (pj-sandbox/proxy runs under python3)
+# Python bytecode (agents/lib/stream_render.py runs under python3)
 __pycache__/
 
 # Claude Code: agent worktrees and per-machine settings
