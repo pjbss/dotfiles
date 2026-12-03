@@ -151,6 +151,16 @@ assert_contains "$out" "gh stack" "the refusal names what's missing"
 assert_contains "$("$DOTFILES_HOME/bin/pj-help" 2>&1)" "pj-stack-verify" "pj-help lists pj-stack-verify"
 verify "$repo" --help
 assert_contains "$out" "Usage: pj-stack-verify" "--help prints the usage header"
+# Answered by the shared pre-scan, so --help wins wherever it sits: after an
+# argument the loop would refuse, after a complete option, and even as the
+# value --test-cmd expects (the same edge case every other pj-* command has).
+for help_args in "--bogus --help" "--test-cmd true -h" "--test-cmd --help"; do
+	# shellcheck disable=SC2086 # split into separate arguments on purpose
+	verify "$repo" $help_args
+	assert_exit_code 0 "$rc" "'$help_args' exits 0"
+	assert_contains "$out" "Usage: pj-stack-verify" "'$help_args' prints the usage header"
+	assert_eq "" "$(ran)" "'$help_args' runs no layer"
+done
 assert_contains "$(cat "$DOTFILES_HOME/README")" "pj-stack-verify" "the README mentions pj-stack-verify"
 
 assert_report

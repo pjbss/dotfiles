@@ -41,13 +41,14 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/agents/lib/gate.sh"
 . "$DOTFILES_HOME/agents/lib/stack.sh"
 
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
+
 test_cmd=""
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
 		--test-cmd)
 			[ $# -ge 2 ] && [ -n "$2" ] || sandbox_fail "--test-cmd needs a command, e.g. --test-cmd 'make -C backend test'"
 			test_cmd="$2"

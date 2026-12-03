@@ -259,6 +259,17 @@ assert_contains "$out" "Usage: pj-affected-tests" "--help prints the header's Us
 assert_contains "$out" "PJ_TEST_SCOPE" "--help documents PJ_TEST_SCOPE"
 assert_eq "" "$ran" "--help runs no suite"
 
+# Answered by the shared pre-scan, so --help wins wherever it sits: after an
+# argument the loop would refuse, after a complete option, and even as the
+# value --since expects (the same edge case every other pj-* command has).
+for help_args in "--bogus --help" "--since HEAD -h" "--since --help"; do
+	# shellcheck disable=SC2086 # split into separate arguments on purpose
+	run_affected "$repo" $help_args
+	assert_exit_code 0 "$rc" "'$help_args' exits 0"
+	assert_contains "$out" "Usage: pj-affected-tests" "'$help_args' prints the usage header"
+	assert_eq "" "$ran" "'$help_args' runs no suite"
+done
+
 help_output="$("$DOTFILES_HOME/bin/pj-help")"
 assert_contains "$help_output" "pj-affected-tests" "pj-help lists pj-affected-tests"
 

@@ -3,8 +3,9 @@
 #
 # Syntax-checks every shell source in this repo with the interpreter it's
 # actually written for, and runs shellcheck over the ones it understands when
-# shellcheck happens to be installed (it's an optional convenience, never a
-# hard dependency -- a machine without it still gets the syntax pass).
+# shellcheck happens to be installed and runnable (it's an optional
+# convenience, never a hard dependency -- a machine without it, or with one it
+# can't execute, still gets the syntax pass).
 #
 # Interpreter selection is by shebang, not by extension: `bin/` holds a mix of
 # `#!/bin/sh` and `#!/bin/zsh` scripts, and a zsh script (`(N)` glob
@@ -122,7 +123,15 @@ for file in $files; do
 	fi
 done
 
-if command -v shellcheck >/dev/null 2>&1; then
+# Probed once before trusting it: a shellcheck that's on PATH but can't run
+# (endpoint security killing the binary, `Killed: 9`) would otherwise fail
+# every file, reading as a repo full of lint errors rather than one broken
+# tool. A binary that can't answer --version is treated as not installed.
+if ! command -v shellcheck >/dev/null 2>&1; then
+	echo "lint: shellcheck not installed -- syntax check only"
+elif ! shellcheck --version >/dev/null 2>&1; then
+	echo "lint: shellcheck present but not runnable -- syntax check only"
+else
 	for file in $files; do
 		[ -f "$file" ] || continue
 
@@ -139,8 +148,6 @@ if command -v shellcheck >/dev/null 2>&1; then
 			failures=$((failures + 1))
 		fi
 	done
-else
-	echo "lint: shellcheck not installed -- syntax check only"
 fi
 
 command -v dash >/dev/null 2>&1 || echo "lint: dash not installed -- POSIX portability of /bin/sh scripts unchecked"

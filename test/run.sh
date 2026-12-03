@@ -62,7 +62,7 @@ esac
 
 cd "$DOTFILES_HOME"
 
-test_files="$(find sandbox/test zsh/modules/test agents/test -type f -name '*_test.sh' 2>/dev/null || true)"
+test_files="$(find test sandbox/test zsh/modules/test agents/test -type f -name '*_test.sh' 2>/dev/null || true)"
 test_files="$(printf '%s\n' "$test_files" | sed 's|^\./||' | sort)"
 
 if [ -n "$pattern" ]; then

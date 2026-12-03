@@ -52,13 +52,14 @@ DOTFILES_HOME="$(cd -P "$BIN_DIR/.." && pwd)"
 . "$DOTFILES_HOME/sandbox/lib/help.sh"
 . "$DOTFILES_HOME/agents/lib/gate.sh"
 
+if sandbox_wants_help "$@"; then
+	sandbox_script_help "$SOURCE"
+	exit 0
+fi
+
 since=""
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--help | -h)
-			sandbox_script_help "$SOURCE"
-			exit 0
-			;;
 		--since)
 			[ $# -ge 2 ] && [ -n "$2" ] || sandbox_fail "--since needs a REF, e.g. --since origin/main"
 			since="$2"

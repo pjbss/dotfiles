@@ -69,7 +69,7 @@ time a shell starts — no changes to `zsh/zshrc` required.
 
 ## Adding a new test
 
-Drop a `*_test.sh` file in `sandbox/test/`, `zsh/modules/test/`, or
-`agents/test/`. `test/run.sh` discovers it — nothing to register. Source
+Drop a `*_test.sh` file in `test/`, `sandbox/test/`, `zsh/modules/test/`,
+or `agents/test/`. `test/run.sh` discovers it — nothing to register. Source
 `test/assert.sh` for `assert_eq`/`assert_contains`/`assert_ok` and end the
 file with `assert_report`, whose exit status is the file's exit status.

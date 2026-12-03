@@ -72,7 +72,7 @@ run against needs a `test` target and nothing else.
 Tests are plain shell -- no framework (`bats` isn't installed or declared
 anywhere here), just the assertion helpers in `test/assert.sh` and a `PASS:`/
 `FAIL:` line per check. `test/run.sh` discovers every `*_test.sh` under
-`sandbox/test/`, `zsh/modules/test/`, and `agents/test/` rather than listing
+`test/`, `sandbox/test/`, `zsh/modules/test/`, and `agents/test/` rather than listing
 them, so a new test file is picked up by dropping it in. Each file runs as its
 own subprocess, so shadowed `limactl`/`ssh` stubs and fixtures can't leak
 between them, and every file runs even after one fails. Files run in

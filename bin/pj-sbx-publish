@@ -181,7 +181,7 @@ fi
 
 command -v gh >/dev/null 2>&1 || sandbox_fail "gh isn't installed"
 
-if ! stack_json="$(gh stack view --json </dev/null 2>/dev/null)"; then
+if ! stack_json="$(pj_stack_json 2>/dev/null)"; then
 	branch="$(git symbolic-ref --quiet --short HEAD)" || sandbox_fail "HEAD is detached in $worktree_path -- nothing to publish"
 	say "no gh stack for the branch checked out in $worktree_path -- an unstacked task, on $branch"
 	git log --oneline -n 10 | sed 's/^/    /'
