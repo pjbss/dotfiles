@@ -65,7 +65,9 @@ Issue: issues/NNN-slug.md
    deliberately; never `git add -A` without reading what it swept up.
 2. Confirm nothing unrelated snuck in: stray debug output, a reformatted file
    nobody asked about, a credential or token of any kind.
-3. `make test` must be green. A commit is a claim that the tree works.
+3. The test gate must be green: the command the session-start hook names
+   (`Tests: run '...'`), or `make test` when it names none. A commit is a
+   claim that the tree works.
 
 ## Never
 

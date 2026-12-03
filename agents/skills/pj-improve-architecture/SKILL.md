@@ -42,5 +42,5 @@ generic cleanup.
 
 A short written report in the conversation: numbered findings, each with
 its before/after and tradeoff. No files are created or edited. The user
-decides whether to turn a finding into an issue (via `pj-plan-issues`) or
-act on it directly.
+decides whether to turn a finding into planned work (`pj-write-prd`, then
+`pj-write-plan` and `pj-plan-issues`) or act on it directly.

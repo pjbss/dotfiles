@@ -39,10 +39,12 @@ The same as `pj-review`:
    - **Simplicity**: the smallest change that meets the criteria. No
      speculative options or parameters, nothing built for a case no
      criterion has, no abstraction with a single caller.
-   - **Reuse**: existing helpers are used rather than re-implemented. The
-     model case is `has_test_target`, defined at both
-     `bin/pj-run-issues:296` and `bin/pj-affected-tests:72` after an earlier
-     review flagged the duplicate and approved it anyway.
+   - **Reuse**: existing helpers are used rather than re-implemented. For
+     each new function or non-trivial block, search the repo for one that
+     already does the same job: grep for its key command or pattern, and
+     check the shared libraries the touched files already source. A second
+     copy of existing logic is a finding even when both copies are correct,
+     because the two drift apart.
    - **Consistency**: the change follows the conventions of the code around
      it (naming, error handling, file layout, comment style).
    - **Dead code and debug leftovers**: unused functions or variables,

@@ -35,8 +35,9 @@ until the human has approved it.
 
 4. Write it using exactly this section structure. The skill always writes
    `Status: draft` as the first line; the template shows the two values
-   that line can hold. Keep it a plain line, not YAML front matter — other
-   skills and the issue loop grep for it, the same way they read the plan's.
+   that line can hold. Keep it a plain line, not YAML front matter —
+   `pj-write-plan` reads it to refuse a draft, the same way `pj-plan-issues`
+   and the issue loop read the plan's.
 
 ```markdown
 Status: draft | approved (YYYY-MM-DD)
