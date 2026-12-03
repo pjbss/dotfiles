@@ -31,6 +31,27 @@ steps and exits non-zero.
 
 `install.sh` is safe to re-run any time, e.g. after pulling changes.
 
+## vim
+
+`vim/` is symlinked to `~/.vim` and `vim/vimrc` to `~/.vimrc`. Plugins are
+git submodules loaded as vim 8+ native packages from
+`vim/pack/plugins/start/` -- no plugin manager: ALE, buffergator,
+vim-css-color, ctrlp, easymotion, fzf.vim, NERDTree, surround and vimwiki.
+
+To update or re-point plugins after pulling (`vim/install.sh` does both):
+
+    $ git submodule sync --recursive
+    $ git submodule update --init --recursive
+
+fzf itself isn't vendored. `install.sh` installs the `fzf` package, and
+`vimrc` adds that package's vim plugin to the runtimepath from
+`/opt/homebrew/opt/fzf`, `/usr/local/opt/fzf` or
+`/usr/share/doc/fzf/examples`, whichever exists. With none of them, vim still
+starts without `:FZF`/`:Files`.
+
+Older checkouts used pathogen and `vim/bundle/`. After pulling, any leftover
+`vim/bundle/` directory is untracked and unused, and safe to delete.
+
 ## Tests
 
     $ make test          # every *_test.sh, one summary

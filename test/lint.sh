@@ -17,7 +17,7 @@
 # either a permanent lint failure or, worse, quietly excluded from the only
 # syntax gate this repo has.
 #
-# Vendored vim bundles and the gitignored local/ tree are skipped -- neither is
+# Vendored vim plugins (vim/pack/) and the gitignored local/ tree are skipped -- neither is
 # this repo's code to lint.
 #
 # Usage: test/lint.sh [--help|-h]
@@ -94,7 +94,7 @@ files="$(
 		find sandbox/test zsh/modules/test agents/test -type f -name '*.sh' 2>/dev/null || true
 		find zsh -type f -name '*.zsh' || true
 		echo install.sh
-		find . -mindepth 2 -maxdepth 2 -name install.sh -not -path './vim/bundle/*' -not -path './local/*' || true
+		find . -mindepth 2 -maxdepth 2 -name install.sh -not -path './vim/pack/*' -not -path './local/*' || true
 	} 2>/dev/null | sed 's|^\./||' | sort -u
 )"
 

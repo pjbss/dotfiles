@@ -1,9 +1,21 @@
 "Forget compatibility with Vi; must come first, since it resets other options
 set nocompatible
 
-"turn on pathogen
-runtime bundle/pathogen/autoload/pathogen.vim
-call pathogen#infect()
+"Plugins are vim 8+ native packages under ~/.vim/pack/plugins/start/ (git
+"submodules of the dotfiles repo), loaded automatically after this file.
+
+"fzf.vim needs fzf's own vim plugin (plugin/fzf.vim: :FZF, fzf#run). Use the
+"copy that ships with the system fzf rather than vendoring the fzf repo:
+"Homebrew on Apple Silicon, Homebrew on Intel, then Debian/Ubuntu's package.
+"If none exists vim still starts; :FZF and :Files are just missing. An old
+"apt fzf is fine too: fzf.vim only warns about the version when used.
+for s:fzf_dir in ['/opt/homebrew/opt/fzf', '/usr/local/opt/fzf', '/usr/share/doc/fzf/examples']
+  if isdirectory(s:fzf_dir . '/plugin')
+    execute 'set runtimepath+=' . fnameescape(s:fzf_dir)
+    break
+  endif
+endfor
+unlet s:fzf_dir
 
 "enable filetypes
 filetype on
