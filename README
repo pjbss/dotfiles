@@ -177,7 +177,9 @@ first when possible), not from whatever you have checked out; pass
 the repo, as `~/code/my-project-worktree-add-csv-export`: security software
 that only allows executables under certain root paths still lets the
 worktree's own build output run. (The Lima config and integrity manifest stay
-under `~/.sandbox-worktrees/my-project/lima-configs/`.) `--template list` shows
+under `~/.sandbox-worktrees/my-project/lima-configs/`. That directory belongs to
+the first repo that used it, so a second checkout also named `my-project` is
+refused there rather than reaching the first one's sandboxes.) `--template list` shows
 the available provisioning templates; `--template none` is a bare VM. A repo
 that always wants the same one can name it in `.pj/sandbox-template` and drop
 the flag. The VM gets no GitHub or AWS credentials unless you pass

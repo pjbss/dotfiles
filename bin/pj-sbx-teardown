@@ -84,6 +84,10 @@ instance_name="$(sandbox_instance_name "$task_name")"
 sandbox_root="$(sandbox_root_for "$repo_name")"
 vm_config="$sandbox_root/lima-configs/$instance_name.yaml"
 
+# Before anything is stopped or deleted: --force skips the integrity check,
+# never this one.
+sandbox_root_claim "$sandbox_root" "$repo_gitdir" || exit 1
+
 [ -e "$vm_config" ] || sandbox_fail "no sandbox named '$instance_name' found"
 
 # Stopped before the integrity check, so nothing can change between the check

@@ -139,6 +139,7 @@ repo_gitdir="$(sandbox_repo_gitdir "$repo_root")"
 repo_name="$(sandbox_repo_name "$repo_gitdir")"
 instance_name="$(sandbox_instance_name "$task_name")"
 sandbox_root="$(sandbox_root_for "$repo_name")"
+sandbox_root_claim "$sandbox_root" "$repo_gitdir" || exit 1
 
 # --- 1. stop the VM, then integrity, before anything touches the repository ---
 

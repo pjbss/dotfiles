@@ -255,12 +255,14 @@ fi
 repo_gitdir="$(sandbox_repo_gitdir "$repo_root")"
 repo_name="$(sandbox_repo_name "$repo_gitdir")"
 instance_name="$(sandbox_instance_name "$task_name")"
+sandbox_root="$(sandbox_root_for "$repo_name")"
+
+sandbox_root_claim "$sandbox_root" "$repo_gitdir" --create || exit 1
 
 if sandbox_vm_instances | cut -d' ' -f1 | grep -qxF "$instance_name"; then
 	sandbox_fail "a sandbox named '$instance_name' already exists -- pick a different task name or tear it down first"
 fi
 
-sandbox_root="$(sandbox_root_for "$repo_name")"
 vm_config="$sandbox_root/lima-configs/$instance_name.yaml"
 worktree_path="$(sandbox_worktree_path "$repo_gitdir" "$instance_name")"
 
@@ -327,7 +329,10 @@ if workspace_source="$(sandbox_workspace_source_path "$repo_root")"; then
 	workspace_path="$(sandbox_workspace_write "$workspace_source" "$repo_root" "$worktree_path")"
 fi
 
+# The port stays locked against concurrent spawns until Lima has an instance
+# reporting it; the trap releases it if this spawn dies first.
 ssh_port="$(sandbox_allocate_port)"
+trap 'sandbox_release_port "$ssh_port"' EXIT
 
 port_mappings=""
 if [ -n "$ports_arg" ]; then
@@ -378,6 +383,7 @@ echo "pj-sbx-spawn: starting Lima VM '$instance_name' (SSH port $ssh_port)..."
 # limactl exits non-zero and set -e stops this script before the SSH entry is
 # written, even though provisioning then finishes in the guest.
 limactl start --name "$instance_name" --tty=false --timeout 20m "$vm_config"
+sandbox_release_port "$ssh_port"
 
 if [ -n "$port_mappings" ]; then
 	echo "$port_mappings" | while IFS=':' read -r guest_port host_port; do

@@ -72,6 +72,7 @@ repo_name="$(sandbox_repo_name "$repo_gitdir")"
 
 instance_name="$(sandbox_instance_name "$task_name")"
 sandbox_root="$(sandbox_root_for "$repo_name")"
+sandbox_root_claim "$sandbox_root" "$repo_gitdir" || exit 1
 manifest_path="$sandbox_root/lima-configs/$instance_name.gitdir-manifest"
 worktree_path="$(sandbox_task_worktree "$sandbox_root" "$repo_gitdir" "$instance_name")"
 

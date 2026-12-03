@@ -55,11 +55,25 @@ assert_lima_valid_name "$degenerate" "sandbox_instance_name produces a Lima-vali
 
 # --- sandbox_allocate_port ---
 
-# Stub `limactl` as a shell function: functions are looked up before PATH,
-# so this shadows the real binary for any code in this process that just
-# calls `limactl ...` (which is exactly what sandbox_allocate_port does).
+# Port claims go to a throwaway directory, never under $HOME.
+port_lock_dir="$(mktemp -d)"
+trap 'rm -rf "$port_lock_dir"' EXIT
+export SANDBOX_PORT_LOCK_DIR="$port_lock_dir"
+
+# reset_port_locks -- forget every claim, as if no spawn were in flight.
+reset_port_locks() {
+	rm -rf "${port_lock_dir:?}"/*
+}
+
+# Stub `limactl` and the bind probe as shell functions: functions are looked up
+# before PATH, so this shadows the real binary for any code in this process
+# that just calls `limactl ...` (which is exactly what sandbox_allocate_port
+# does), and every port binds unless a test says otherwise.
 limactl() {
 	echo ""
+}
+sandbox_host_port_free() {
+	return 0
 }
 
 no_sandboxes_port="$(sandbox_allocate_port)"
@@ -69,7 +83,63 @@ else
 	echo "FAIL: sandbox_allocate_port allocates a port from the defined range when no sandboxes are running (got $no_sandboxes_port)"
 	failures=$((failures + 1))
 fi
+assert_eq "$$" "$(cat "$port_lock_dir/$no_sandboxes_port.lock/pid" 2>/dev/null)" \
+	"sandbox_allocate_port locks the port it hands out, under the caller's pid"
 
+# Two spawns picking before either's instance exists: Lima reports nothing for
+# either, so only the lock keeps them apart.
+reset_port_locks
+first_pick="$(sandbox_allocate_port)"
+second_pick="$(sandbox_allocate_port)"
+assert_eq "$SANDBOX_SSH_PORT_MIN" "$first_pick" "the first of two back-to-back picks gets the bottom of the range"
+assert_eq "$((SANDBOX_SSH_PORT_MIN + 1))" "$second_pick" \
+	"a second pick made before the first's instance exists gets a different port"
+
+sandbox_release_port "$first_pick"
+assert_eq "no" "$([ -e "$port_lock_dir/$first_pick.lock" ] && echo yes || echo no)" \
+	"sandbox_release_port removes this process's lock"
+assert_eq "$SANDBOX_SSH_PORT_MIN" "$(sandbox_allocate_port)" "a released port can be picked again"
+
+# A lock left by a spawn that died: its pid no longer runs.
+reset_port_locks
+sh -c 'exit 0' &
+dead_pid=$!
+wait "$dead_pid"
+mkdir "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock"
+echo "$dead_pid" > "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock/pid"
+assert_eq "$SANDBOX_SSH_PORT_MIN" "$(sandbox_allocate_port)" "a stale lock from a dead spawn is reclaimed"
+assert_eq "$$" "$(cat "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock/pid")" "and the reclaimed lock now names this process"
+
+# A lock held by another live process is left alone, and not released by us.
+reset_port_locks
+sleep 30 &
+live_pid=$!
+mkdir "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock"
+echo "$live_pid" > "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock/pid"
+assert_eq "$((SANDBOX_SSH_PORT_MIN + 1))" "$(sandbox_allocate_port)" "a live spawn's lock is skipped"
+sandbox_release_port "$SANDBOX_SSH_PORT_MIN"
+assert_eq "$live_pid" "$(cat "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock/pid")" \
+	"sandbox_release_port leaves another process's lock in place"
+assert_eq "$SANDBOX_SSH_PORT_MIN" "$(sandbox_claimed_ports | sort -n | head -1)" \
+	"sandbox_claimed_ports lists a live spawn's port"
+kill "$live_pid" 2>/dev/null || true
+wait "$live_pid" 2>/dev/null || true
+
+# The SSH range gets the same bind probe as --ports: a port some unrelated
+# host process holds is skipped, and not left locked.
+reset_port_locks
+sandbox_host_port_free() {
+	[ "$1" != "$SANDBOX_SSH_PORT_MIN" ]
+}
+assert_eq "$((SANDBOX_SSH_PORT_MIN + 1))" "$(sandbox_allocate_port)" \
+	"sandbox_allocate_port skips a port an unrelated host process has bound"
+assert_eq "no" "$([ -e "$port_lock_dir/$SANDBOX_SSH_PORT_MIN.lock" ] && echo yes || echo no)" \
+	"and doesn't leave that port locked"
+sandbox_host_port_free() {
+	return 0
+}
+
+reset_port_locks
 limactl() {
 	cat <<-EOF
 	{"name":"task-a","status":"Running","sshLocalPort":$SANDBOX_SSH_PORT_MIN}
@@ -80,7 +150,8 @@ limactl() {
 with_sandboxes_port="$(sandbox_allocate_port)"
 assert_eq "$((SANDBOX_SSH_PORT_MIN + 2))" "$with_sandboxes_port" "sandbox_allocate_port skips ports already claimed by running sandboxes"
 
-unset -f limactl
+reset_port_locks
+unset -f limactl sandbox_host_port_free
 
 # --- sandbox_allocate_ports ---
 
@@ -139,6 +210,13 @@ sandbox_host_port_free() {
 with_extra_reserved="$(sandbox_allocate_ports "8000" "8000")"
 assert_eq "8000:8001" "$with_extra_reserved" \
 	"sandbox_allocate_ports skips a port passed in as an extra reserved port"
+
+# A port another in-flight spawn has locked (its SSH port, not yet in Lima).
+mkdir "$port_lock_dir/8000.lock"
+echo "$$" > "$port_lock_dir/8000.lock/pid"
+assert_eq "8000:8001" "$(sandbox_allocate_ports "8000")" \
+	"sandbox_allocate_ports skips a port an in-flight spawn has locked"
+reset_port_locks
 
 # Two guest ports in the *same* spawn must never collide with each other
 # either, even before either is visible via `limactl list --json`.

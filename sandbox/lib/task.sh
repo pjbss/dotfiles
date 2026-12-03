@@ -47,18 +47,91 @@ finally:
 " 2>/dev/null
 }
 
+# sandbox_port_lock_dir
+#
+# Echoes the directory holding in-flight port claims: one "<port>.lock"
+# directory per port a spawn has picked but whose Lima instance doesn't exist
+# yet, so Lima can't report the port as used.
+sandbox_port_lock_dir() {
+	echo "${SANDBOX_PORT_LOCK_DIR:-${SANDBOX_WORKTREE_ROOT:-$HOME/.sandbox-worktrees}/.ports}"
+}
+
+# sandbox_port_lock_held LOCK
+#
+# True if LOCK (a "<port>.lock" directory) belongs to a live process. A lock
+# with no pid yet is treated as held: its owner is between creating it and
+# writing the pid.
+sandbox_port_lock_held() {
+	[ -d "$1" ] || return 1
+	lock_pid="$(cat "$1/pid" 2>/dev/null || true)"
+	[ -n "$lock_pid" ] || return 0
+	kill -0 "$lock_pid" 2>/dev/null
+}
+
+# sandbox_claim_port PORT
+#
+# Atomically claims PORT for this process ($$, which a command substitution
+# shares with its parent script) by creating its lock directory: mkdir either
+# creates it or fails, so two spawns can't both win. A lock whose pid is no
+# longer running is reclaimed: renamed aside (also atomic, so only one
+# reclaimer gets it), then the claim is retried once. Returns 1 if PORT is
+# held.
+sandbox_claim_port() {
+	lock_dir="$(sandbox_port_lock_dir)"
+	lock="$lock_dir/$1.lock"
+	mkdir -p "$lock_dir"
+
+	if ! mkdir "$lock" 2>/dev/null; then
+		sandbox_port_lock_held "$lock" && return 1
+		stale="$lock.stale.$$"
+		mv "$lock" "$stale" 2>/dev/null || return 1
+		rm -rf "$stale"
+		mkdir "$lock" 2>/dev/null || return 1
+	fi
+
+	echo "$$" > "$lock/pid"
+}
+
+# sandbox_release_port PORT
+#
+# Removes PORT's lock if this process ($$) holds it. A no-op for an empty PORT
+# or another process's lock.
+sandbox_release_port() {
+	[ -n "${1:-}" ] || return 0
+	lock="$(sandbox_port_lock_dir)/$1.lock"
+	[ "$(cat "$lock/pid" 2>/dev/null || true)" = "$$" ] || return 0
+	rm -rf "$lock"
+}
+
+# sandbox_claimed_ports
+#
+# Prints every port with a live lock, one per line.
+sandbox_claimed_ports() {
+	for lock in "$(sandbox_port_lock_dir)"/*.lock; do
+		sandbox_port_lock_held "$lock" || continue
+		basename "$lock" .lock
+	done
+}
+
 # sandbox_allocate_port
 #
-# Prints the first port in [$SANDBOX_SSH_PORT_MIN, $SANDBOX_SSH_PORT_MAX] no
-# Lima instance claims. Errors if the range is exhausted.
+# Claims and prints the first port in [$SANDBOX_SSH_PORT_MIN,
+# $SANDBOX_SSH_PORT_MAX] that no Lima instance uses, no other spawn holds a
+# claim on (sandbox_claim_port), and can be bound right now. The caller
+# releases the claim with sandbox_release_port once its instance exists (Lima
+# reports the port from then on) or its spawn fails. Errors if the range is
+# exhausted.
 sandbox_allocate_port() {
 	used_ports="$(sandbox_vm_host_ports)"
 
 	port="$SANDBOX_SSH_PORT_MIN"
 	while [ "$port" -le "$SANDBOX_SSH_PORT_MAX" ]; do
-		if ! echo "$used_ports" | grep -qx "$port"; then
-			echo "$port"
-			return 0
+		if ! echo "$used_ports" | grep -qx "$port" && sandbox_claim_port "$port"; then
+			if sandbox_host_port_free "$port"; then
+				echo "$port"
+				return 0
+			fi
+			sandbox_release_port "$port"
 		fi
 		port=$((port + 1))
 	done
@@ -72,14 +145,14 @@ sandbox_allocate_port() {
 # Prints one "guestPort:hostPort" line per guest port. The host port is the
 # guest port's own number when free, else the first free one scanning upward
 # (to $SANDBOX_FORWARD_PORT_SCAN_MAX). Free means unclaimed by any Lima
-# instance, not in EXTRA_RESERVED_PORTS (e.g. the SSH port this spawn just took,
-# whose VM isn't up yet), not already handed out by this call, and bindable.
+# instance or in-flight spawn's port lock (sandbox_claimed_ports), not in
+# EXTRA_RESERVED_PORTS, not already handed out by this call, and bindable.
 # Errors if a guest port can't be placed.
 sandbox_allocate_ports() {
 	guest_ports_csv="$1"
 	extra_reserved="${2:-}"
 
-	used_ports="$(sandbox_vm_host_ports)"
+	used_ports="$(sandbox_vm_host_ports; sandbox_claimed_ports)"
 	[ -n "$extra_reserved" ] && used_ports="$(printf '%s\n%s' "$used_ports" "$extra_reserved")"
 
 	old_ifs="$IFS"
@@ -257,6 +330,46 @@ sandbox_repo_name() {
 # worktree records and integrity manifests.
 sandbox_root_for() {
 	echo "${SANDBOX_WORKTREE_ROOT:-$HOME/.sandbox-worktrees}/$1"
+}
+
+# sandbox_root_claim SANDBOX_ROOT REPO_GITDIR [--create]
+#
+# Checks that SANDBOX_ROOT belongs to the repo whose common git directory is
+# REPO_GITDIR. The root is keyed by the repo's directory name alone, so
+# ~/src/a/fire and ~/work/fire map to the same one; its `.origin` file records
+# the physical path of the gitdir that owns it, and any other repo is refused
+# (message on stderr, return 1) before it can read the owner's manifests or
+# stop/delete the owner's VMs.
+#
+# A root with no `.origin` (made before owners were recorded) is adopted by
+# the first repo that uses it, with a note on stdout. A root that doesn't exist
+# is left alone, unless --create (spawn) makes it and records the owner.
+sandbox_root_claim() {
+	claim_root="$1"
+	claim_gitdir="$(cd "$2" && pwd -P)"
+	owner_file="$claim_root/.origin"
+
+	if [ -f "$owner_file" ]; then
+		recorded_owner="$(cat "$owner_file")"
+		[ "$recorded_owner" = "$claim_gitdir" ] && return 0
+		{
+			printf "%s: sandbox root '%s' belongs to the repo at '%s', not this one ('%s').\n" \
+				"${0##*/}" "$claim_root" "$recorded_owner" "$claim_gitdir"
+			printf 'Two repos with the same directory name share that root, so this one\n'
+			printf "can't use or tear down its sandboxes. Run the command from that repo,\n"
+			printf 'or set SANDBOX_WORKTREE_ROOT to give this repo a root of its own. If\n'
+			printf "the repo was moved, update the path in '%s'.\n" "$owner_file"
+		} >&2
+		return 1
+	fi
+
+	if [ -d "$claim_root" ]; then
+		printf '%s\n' "$claim_gitdir" > "$owner_file"
+		echo "${0##*/}: note: sandbox root '$claim_root' had no recorded owner -- recorded this repo ('$claim_gitdir') as its owner"
+	elif [ "${3:-}" = --create ]; then
+		mkdir -p "$claim_root"
+		printf '%s\n' "$claim_gitdir" > "$owner_file"
+	fi
 }
 
 # sandbox_worktree_path REPO_GITDIR INSTANCE_NAME
