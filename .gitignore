@@ -11,3 +11,10 @@ issues/*
 
 # Python bytecode (pj-sandbox/proxy runs under python3)
 __pycache__/
+
+# Claude Code: agent worktrees and per-machine settings
+/.claude/worktrees/
+/.claude/settings.local.json
+
+# macOS Finder metadata
+.DS_Store
