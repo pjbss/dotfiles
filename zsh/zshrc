@@ -1,9 +1,13 @@
 #!/bin/zsh
 export LANG=en_US.UTF-8
 
+# keep PATH entries unique, so nested shells and `reload!` don't add
+# duplicates (the first occurrence wins). Both names are needed: -U on the
+# path array alone doesn't dedupe assignments to the PATH scalar below.
+typeset -U PATH path
+
 PATH=$PATH:/usr/local/sbin
-PATH=$PATH:$HOME/.rvm/bin # Add RVM to PATH for scripting
-PATH=/usr/local/share/python:/usr/local/bin:$PATH # modify path to make homebrew python happy
+PATH=/usr/local/bin:$PATH
 
 # find this file's real location, whether it's sourced directly (e.g. for
 # testing) or indirectly via a ~/.zshrc symlink into this repo
@@ -18,8 +22,8 @@ DOTFILES_HOME="$( cd -P "$ZSH_DIR/.." && pwd )"
 # make repo-provided commands (e.g. dotfiles-sync-agents) available on PATH
 PATH=$DOTFILES_HOME/bin:$PATH
 
-# make functions in zsh/modules and zsh/prompt available for autoloading
-fpath=($ZSH_DIR/modules $ZSH_DIR/prompt $fpath)
+# user-installed commands; before the local/ modules so they can override it
+PATH=$HOME/.local/bin:$PATH
 
 # initialize autocomplete before sourcing modules, so a module that registers
 # its own completions at source time (e.g. aws.zsh's `complete -C aws_completer
@@ -41,4 +45,3 @@ done
 for config_file ($DOTFILES_HOME/local/zsh/*.zsh(N)) do
 	source $config_file
 done
-export PATH="$HOME/.local/bin:$PATH"

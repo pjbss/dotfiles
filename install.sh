@@ -20,11 +20,11 @@ install_link() {
 
 	if [ -e "$dst" ] || [ -L "$dst" ]; then
 		backup="$dst.dotfiles-backup.$(date +%Y%m%d%H%M%S)"
-		mv "$dst" "$backup"
+		mv "$dst" "$backup" || return 1
 		echo "install_link: backed up $dst -> $backup"
 	fi
 
-	ln -s "$src" "$dst"
+	ln -s "$src" "$dst" || return 1
 	echo "install_link: linked $dst -> $src"
 }
 
@@ -77,8 +77,13 @@ ensure_installed() {
 	esac
 }
 
+# Steps that fail are recorded here and reported at the end, so one broken
+# step doesn't stop the others. (No `set -e`: the module installers are
+# sourced, and a failure inside one would abort this whole script.)
+install_failures=""
+
 # external tools required by dotfiles modules
-ensure_installed fzf fzf
+ensure_installed fzf fzf || install_failures="$install_failures fzf"
 
 for sub_dir in "$DOTFILES_HOME"/*/; do
 	module_name="$(basename "$sub_dir")"
@@ -91,8 +96,10 @@ for sub_dir in "$DOTFILES_HOME"/*/; do
 		continue
 	fi
 
+	# A module installer reports failure through its return status (it is
+	# sourced, so it returns rather than exits).
 	if [ -f "$sub_dir/install.sh" ]; then
-		. "$sub_dir/install.sh"
+		. "$sub_dir/install.sh" || install_failures="$install_failures $module_name"
 	fi
 done
 
@@ -100,4 +107,9 @@ done
 # ~/.copilot are ordinary writable directories there, not mounts, so this
 # renders the guest's own copy of skills/subagents straight from this repo
 # (mounted read-only at ~/dotfiles by pj-sbx-spawn), same as on the host.
-"$DOTFILES_HOME/bin/dotfiles-sync-agents"
+"$DOTFILES_HOME/bin/dotfiles-sync-agents" || install_failures="$install_failures dotfiles-sync-agents"
+
+if [ -n "$install_failures" ]; then
+	echo "install.sh: failed:$install_failures" >&2
+	exit 1
+fi

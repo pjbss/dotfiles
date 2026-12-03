@@ -1,3 +1,9 @@
 #!/bin/sh
 alias reload!='. ~/.zshrc'
-alias time!='sudo ntpdate pool.ntp.org'
+
+# sync the system clock now
+if [[ "$OSTYPE" == darwin* ]]; then
+  alias time!='sudo sntp -sS time.apple.com'
+else
+  alias time!='sudo ntpdate pool.ntp.org'
+fi

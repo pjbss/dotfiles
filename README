@@ -18,6 +18,16 @@ backed up with a timestamped suffix before the symlink is created, nothing
 is ever silently overwritten). It also detects your package manager (brew,
 apt, or dnf) to install missing external dependencies like `fzf`.
 
+Git config isn't symlinked: `git/install.sh` adds two `include.path`
+entries to `~/.gitconfig`, `git/gitconfig.partial` and then
+`local/gitconfig.local`, so edits to the partial apply without a reinstall.
+An older install that copied the partial into `~/.gitconfig` (the block
+starting `# dotfiles: managed block from ...`) is migrated: `~/.gitconfig` is
+backed up, the copied block removed, and the includes added.
+
+If a step fails, `install.sh` carries on with the rest, then lists the failed
+steps and exits non-zero.
+
 `install.sh` is safe to re-run any time, e.g. after pulling changes.
 
 ## Tests
@@ -59,12 +69,10 @@ To add a new module, drop a `.zsh` file in `zsh/modules/`. It's picked up
 automatically on the next shell start (or `reload!`, aliased in
 `aliases.zsh`) -- no changes to `zsh/zshrc` needed.
 
-Current modules: `aliases.zsh`, `common-aliases.zsh`, `functions.zsh`,
-`settings.zsh` (general shell options), `git.zsh`, `python.zsh`, `aws.zsh`,
-`macos.zsh` (Darwin-only helpers), and `fzf.zsh` (key bindings/completion,
-via fzf's own `--zsh` integration, no-op if fzf isn't installed). Most of
-these were ported from oh-my-zsh plugins, keeping only what this user's
-shell history showed was actually used.
+Current modules: `aliases.zsh`, `common-aliases.zsh`, `settings.zsh`
+(general shell options and history), `aws.zsh` (AWS CLI completion, no-op
+if `aws_completer` isn't installed), and `fzf.zsh` (key bindings/completion,
+via fzf's own `--zsh` integration, no-op if fzf isn't installed).
 
 ### Prompt segments
 
@@ -73,8 +81,8 @@ shell history showed was actually used.
 Segments, each a no-op when not applicable:
 
 - `git_prompt_info` -- current branch + dirty marker.
-- `git_prompt_worktree_count` -- worktree count, shown only when a repo has
-  more than one.
+- `git_prompt_worktree_name` -- the current worktree's name, shown only when
+  a repo has more than one worktree.
 - `git_prompt_ahead_behind` -- ahead/behind counts vs. the upstream branch.
 - `python_prompt_info` -- active virtualenv name, or pyenv version if no
   virtualenv is active.

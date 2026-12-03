@@ -1,11 +1,8 @@
 #!/bin/sh
-# fzf key bindings and completion, sourced directly from fzf's own zsh
-# integration (`fzf --zsh`) rather than oh-my-zsh's fzf plugin wrapper, per
-# PRD "Feature porting methodology". Guarded so this is a no-op if fzf isn't
-# installed (installer in issues/002-installer-dependency-detection.md is
-# responsible for ensuring it is), and also a no-op if the installed fzf
-# predates `--zsh` support (added in fzf 0.48 -- older package-manager
-# builds, e.g. Debian/Ubuntu's apt package, don't have it).
+# fzf key bindings and completion, from fzf's own zsh integration
+# (`fzf --zsh`). No-op if fzf isn't installed (install.sh installs it), or if
+# the installed fzf predates `--zsh` (added in fzf 0.48; some distro packages
+# are older).
 #
 # Also requires a real controlling terminal (-t 0): fzf's generated init
 # guards its key-bindings on `[[ -o interactive ]]` alone, but a shell can be

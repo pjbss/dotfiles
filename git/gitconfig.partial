@@ -32,7 +32,7 @@
     dsf = !sh -c 'git ds $1^!' -
     dr = !sh -c 'git d `cat .git/rebase-merge/stopped-sha`^! -- $1' -
     rc = !sh -c 'git add . && git rebase --continue' -
-    up = !sh -c 'git fetch && git rebase -p && git new' -
+    up = !sh -c 'git fetch && git rebase --rebase-merges && git new' -
     out = push
     new = !sh -c 'git ls $1@{1}..$1@{0} \"$@\"' -
     nd = !sh -c 'git ds $1@{1}..$1@{0} \"$@\"' -

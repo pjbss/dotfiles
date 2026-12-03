@@ -1,3 +1,6 @@
+"Forget compatibility with Vi; must come first, since it resets other options
+set nocompatible
+
 "turn on pathogen
 runtime bundle/pathogen/autoload/pathogen.vim
 call pathogen#infect()
@@ -17,9 +20,6 @@ endif
 
 "color scheme
 :colorscheme deveiate
-
-"Forget compatibility with Vi. Who cars.
-set nocompatible
 
 "Write the old file out when switching between files
 set autowrite
@@ -70,11 +70,5 @@ set backup " enable backup
 "show matching brackets
 set showmatch
 
-"surpress ruby warning for LustyExplorer
-let g:LustyJugglerSuppressRubyWarning = 1
-
 "NERDTree mapping"
 map <C-n> :NERDTreeToggle<CR>
-
-"Set the search to use fzf"
-set rtp+=~/.fzf
