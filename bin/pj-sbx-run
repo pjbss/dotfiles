@@ -35,7 +35,7 @@
 #                      reached from the host.
 #
 # Example:
-#   pj-sbx-spawn my-task --base none --no-creds
+#   pj-sbx-spawn my-task --template none --no-creds
 #   pj-sbx-ssh my-task          # plan interactively: pj-clarify, pj-write-prd, pj-write-plan, pj-plan-issues
 #   pj-sbx-run my-task --max-issues 1
 #   # Ctrl-b d (or the connection drops): the loop carries on in the VM

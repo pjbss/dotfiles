@@ -119,7 +119,7 @@ case "$tool_name" in
 				deny "refusing to change git remotes from inside a sandbox -- a remote url is an execution primitive (see ext::)."
 				;;
 			sudo\ *|*" sudo "*|*"|sudo "*)
-				deny "refusing 'sudo' from inside a sandbox. Everything the task needs is reachable as the regular user; if it genuinely isn't, that belongs in the --base provisioning template, not in an agent's shell command."
+				deny "refusing 'sudo' from inside a sandbox. Everything the task needs is reachable as the regular user; if it genuinely isn't, that belongs in the --template provisioning template, not in an agent's shell command."
 				;;
 			*curl*"| sh"*|*curl*"|sh"*|*wget*"| sh"*|*wget*"|sh"*|*curl*"| bash"*|*wget*"| bash"*)
 				deny "refusing to pipe a download straight into a shell. Fetch it, read it, then run it."
