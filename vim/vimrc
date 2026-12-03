@@ -1,8 +1,16 @@
 "Forget compatibility with Vi; must come first, since it resets other options
 set nocompatible
 
-"Plugins are vim 8+ native packages under ~/.vim/pack/plugins/start/ (git
-"submodules of the dotfiles repo), loaded automatically after this file.
+"Plugins are vim 8+ native packages (git submodules of the dotfiles repo)
+"under ~/.vim/pack/plugins/opt/, not start/: vim loads start/ packages even
+"when it skips this file (vim -es, vim -u NONE, scripted ex mode), where
+"they run in 'compatible' mode and ALE's line continuations fail to parse.
+"packadd! puts each one on the runtimepath now; its plugin/ files load with
+"the rest at the end of startup, as start/ packages would.
+for s:plugin_dir in globpath(&packpath, 'pack/plugins/opt/*', 0, 1)
+  execute 'packadd! ' . fnameescape(fnamemodify(s:plugin_dir, ':t'))
+endfor
+unlet! s:plugin_dir
 
 "fzf.vim needs fzf's own vim plugin (plugin/fzf.vim: :FZF, fzf#run). Use the
 "copy that ships with the system fzf rather than vendoring the fzf repo:

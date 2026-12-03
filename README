@@ -35,8 +35,11 @@ steps and exits non-zero.
 
 `vim/` is symlinked to `~/.vim` and `vim/vimrc` to `~/.vimrc`. Plugins are
 git submodules loaded as vim 8+ native packages from
-`vim/pack/plugins/start/` -- no plugin manager: ALE, buffergator,
+`vim/pack/plugins/opt/` -- no plugin manager: ALE, buffergator,
 vim-css-color, ctrlp, easymotion, fzf.vim, NERDTree, surround and vimwiki.
+`vimrc` `packadd!`s everything under `opt/`, so the plugins load only with
+this vimrc; `start/` would also load them when vim skips the vimrc (`vim -es`,
+`vim -u NONE`), in `compatible` mode, where ALE fails to parse.
 
 To update or re-point plugins after pulling (`vim/install.sh` does both):
 
@@ -50,7 +53,11 @@ fzf itself isn't vendored. `install.sh` installs the `fzf` package, and
 starts without `:FZF`/`:Files`.
 
 Older checkouts used pathogen and `vim/bundle/`. After pulling, any leftover
-`vim/bundle/` directory is untracked and unused, and safe to delete.
+`vim/bundle/` directory is untracked and unused, and safe to delete. Likewise,
+checkouts from when the plugins lived in `vim/pack/plugins/start/` may keep
+that directory after pulling (git doesn't remove a populated submodule's old
+path); delete it, or vim loads every plugin twice. `vim/install.sh` warns
+while it's there.
 
 ## Tests
 

@@ -48,6 +48,17 @@ if [ -f /home/tester/dotfiles/.git ]; then
 	mv /tmp/dotfiles-clone/.git /home/tester/dotfiles/.git
 	rm -rf /tmp/dotfiles-clone
 	git -C /home/tester/dotfiles reset -q "$head_sha"
+
+	# Submodules populated in the worktree came along in the copy, but their
+	# .git files point (by relative path) at the worktree's own gitdir, under
+	# the main checkout's .git/worktrees/, which doesn't resolve here, so
+	# `git submodule update` fails on them. Empty those paths, as in a fresh
+	# clone, so install.sh's submodule update clones them anew.
+	git -C /home/tester/dotfiles config -f .gitmodules --get-regexp '^submodule\..*\.path$' |
+		while read -r _key submodule_path; do
+			rm -rf "/home/tester/dotfiles/$submodule_path"
+			mkdir -p "/home/tester/dotfiles/$submodule_path"
+		done
 fi
 
 chown -R tester:tester /home/tester/dotfiles

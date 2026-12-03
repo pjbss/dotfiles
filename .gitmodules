@@ -1,27 +1,27 @@
 [submodule "vim/pack/plugins/start/ale"]
-	path = vim/pack/plugins/start/ale
+	path = vim/pack/plugins/opt/ale
 	url = https://github.com/dense-analysis/ale.git
 [submodule "vim/pack/plugins/start/buffergator"]
-	path = vim/pack/plugins/start/buffergator
+	path = vim/pack/plugins/opt/buffergator
 	url = https://github.com/jeetsukumaran/vim-buffergator.git
 [submodule "vim/pack/plugins/start/css-color"]
-	path = vim/pack/plugins/start/css-color
+	path = vim/pack/plugins/opt/css-color
 	url = https://github.com/ap/vim-css-color.git
 [submodule "vim/pack/plugins/start/ctrlp"]
-	path = vim/pack/plugins/start/ctrlp
+	path = vim/pack/plugins/opt/ctrlp
 	url = https://github.com/ctrlpvim/ctrlp.vim.git
 [submodule "vim/pack/plugins/start/easymotion"]
-	path = vim/pack/plugins/start/easymotion
+	path = vim/pack/plugins/opt/easymotion
 	url = https://github.com/easymotion/vim-easymotion.git
 [submodule "vim/pack/plugins/start/fzf-vim"]
-	path = vim/pack/plugins/start/fzf-vim
+	path = vim/pack/plugins/opt/fzf-vim
 	url = https://github.com/junegunn/fzf.vim.git
 [submodule "vim/pack/plugins/start/nerdtree"]
-	path = vim/pack/plugins/start/nerdtree
+	path = vim/pack/plugins/opt/nerdtree
 	url = https://github.com/preservim/nerdtree.git
 [submodule "vim/pack/plugins/start/surround"]
-	path = vim/pack/plugins/start/surround
+	path = vim/pack/plugins/opt/surround
 	url = https://github.com/tpope/vim-surround.git
 [submodule "vim/pack/plugins/start/vimwiki"]
-	path = vim/pack/plugins/start/vimwiki
+	path = vim/pack/plugins/opt/vimwiki
 	url = https://github.com/vimwiki/vimwiki.git
